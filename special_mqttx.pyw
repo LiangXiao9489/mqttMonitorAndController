@@ -39,10 +39,16 @@ class MQTT:
                 if k!=0x20 or d[1]!=0: raise RuntimeError("Broker 拒绝连接")
                 self.subscribe()
                 self.app.event("broker","已连接 broker.emqx.io:1883")
+                last_ping=time.monotonic()
                 while not self.stop:
                     try:k,d=read_packet(s)
-                    except socket.timeout:continue
+                    except socket.timeout:
+                        # MQTT keepalive=60：空闲时主动发送 PINGREQ，避免 Broker 判定连接失活。
+                        if time.monotonic()-last_ping >= 30:
+                            s.sendall(packet(0xC0)); last_ping=time.monotonic()
+                        continue
                     if k is None:raise ConnectionError("连接关闭")
+                    if k>>4==13: continue  # PINGRESP
                     if k>>4==3:
                         qos=(k>>1)&3
                         n=struct.unpack("!H",d[:2])[0]; pos=2+n; topic=d[2:pos].decode(errors="replace")
