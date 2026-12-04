@@ -102,12 +102,19 @@ class App:
         right=tk.Frame(body,bg="#07111f");right.pack(side="left",fill="both",expand=True)
         self.title=tk.Label(right,text="请选择设备",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",18,"bold"));self.title.pack(anchor="w")
         self.meta=tk.Label(right,text="",fg="#89a0b8",bg="#07111f");self.meta.pack(anchor="w",pady=(4,16))
-        self.info=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);self.info.pack(fill="x")
+        self.info=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1)
         self.fields={}
         for i,(label,key) in enumerate([("型号","model"),("固件","fw"),("IP","ip"),("CSQ","csq"),("IMEI","imei"),("运行秒数","uptime_s")]):
             box=tk.Frame(self.info,bg="#0d1b2d");box.grid(row=i//3,column=i%3,sticky="ew",padx=14,pady=12);self.info.grid_columnconfigure(i%3,weight=1);tk.Label(box,text=label,fg="#89a0b8",bg="#0d1b2d").pack(anchor="w");v=tk.Label(box,text="—",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",12,"bold"));v.pack(anchor="w");self.fields[key]=v
         self.points_title=tk.Label(right,text="设备点位仪表盘",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",13,"bold"));self.points_title.pack(anchor="w",pady=(16,6))
-        self.points_frame=tk.Frame(right,bg="#07111f");self.points_frame.pack(fill="x")
+        points_area=tk.Frame(right,bg="#07111f");points_area.pack(fill="x")
+        self.points_canvas=tk.Canvas(points_area,bg="#07111f",highlightthickness=0,height=500)
+        points_scroll=ttk.Scrollbar(points_area,orient="vertical",command=self.points_canvas.yview);points_scroll.pack(side="right",fill="y")
+        self.points_canvas.pack(side="left",fill="both",expand=True);self.points_canvas.configure(yscrollcommand=points_scroll.set)
+        self.points_frame=tk.Frame(self.points_canvas,bg="#07111f");self.points_window=self.points_canvas.create_window((0,0),window=self.points_frame,anchor="nw")
+        self.points_frame.bind("<Configure>",lambda e:self.points_canvas.configure(scrollregion=self.points_canvas.bbox("all")))
+        self.points_canvas.bind("<Configure>",lambda e:self.points_canvas.itemconfigure(self.points_window,width=e.width))
+        self.points_canvas.bind_all("<MouseWheel>",lambda e:self.points_canvas.yview_scroll(int(-e.delta/120),"units"))
         ctl=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);ctl.pack(fill="x",pady=16)
         tk.Button(ctl,text="查询网关参数",command=self.call,bg="#266fbd",fg="white",relief="flat",padx=12,pady=8).pack(side="left",padx=14,pady=14)
         tk.Button(ctl,text="DO A 开",command=lambda:self.setdo("do_a","1"),bg="#1c8b73",fg="white",relief="flat",padx=12,pady=8).pack(side="left",padx=5,pady=14)
@@ -142,15 +149,16 @@ class App:
             tk.Label(self.points_frame,text="选择左侧的挂载设备查看点位卡片",fg="#89a0b8",bg="#07111f").pack(anchor="w")
             return
         order=[("something1","rw"),("coilDemo","rw"),("multiInputReg","r"),("multiHoldingReg","rw"),("deviceSn","r"),("something2","rw"),("something3","rw"),("coilDemo2","rw"),("coilDemo3","rw"),("discreteInputA","r"),("discreteInputB","r"),("discreteInputC","r"),("discreteInputD","r"),("测试机组状态","r")]
-        for idx in range(0,len(order),3):
-            row=tk.Frame(self.points_frame,bg="#07111f");row.pack(fill="x",pady=4)
-            for tag,rw in order[idx:idx+3]:
-                item=points.get(tag,{}) if isinstance(points.get(tag,{}),dict) else {"v":points.get(tag,"—")}; card=tk.Frame(row,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1);card.pack(side="left",fill="both",expand=True,padx=(0,8))
-                tk.Label(card,text=tag,fg="#89a0b8",bg="#10243a",font=("Segoe UI",9,"bold")).pack(anchor="w",padx=10,pady=(8,0)); val=tk.StringVar(value=str(item.get("v","—"))); tk.Label(card,textvariable=val,fg="#e7f0fb",bg="#10243a",font=("Segoe UI",16,"bold")).pack(anchor="w",padx=10)
-                foot=tk.Frame(card,bg="#10243a");foot.pack(fill="x",padx=10,pady=(0,8));tk.Label(foot,text="q="+str(item.get("q","—")),fg="#54d6ff",bg="#10243a",font=("Segoe UI",8)).pack(side="left");tk.Label(foot,text=rw,fg="#4fe0a2" if rw=="rw" else "#89a0b8",bg="#10243a",font=("Segoe UI",8,"bold")).pack(side="right")
-                if rw=="rw":
-                    ent=tk.Entry(card,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=12);ent.pack(side="left",padx=(10,4),pady=(0,8));ent.insert(0,str(item.get("v","")))
-                    tk.Button(card,text="写入",command=lambda t=tag,e=ent:self.write_point(sn,dev_id,t,e.get()),bg="#266fbd",fg="white",relief="flat",padx=7).pack(side="right",padx=(0,10),pady=(0,8))
+        for tag,rw in order:
+            item=points.get(tag,{}) if isinstance(points.get(tag,{}),dict) else {"v":points.get(tag,"—")}
+            card=tk.Frame(self.points_frame,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1);card.pack(fill="x",pady=4)
+            tk.Label(card,text=tag,fg="#e7f0fb",bg="#10243a",font=("Segoe UI",10,"bold"),width=22,anchor="w").pack(side="left",padx=(14,8),pady=12)
+            tk.Label(card,text="值",fg="#89a0b8",bg="#10243a").pack(side="left",padx=(8,3));tk.Label(card,text=str(item.get("v","—")),fg="#e7f0fb",bg="#10243a",font=("Segoe UI",13,"bold"),width=16,anchor="w").pack(side="left")
+            tk.Label(card,text="q="+str(item.get("q","—")),fg="#54d6ff",bg="#10243a",width=8,anchor="w").pack(side="left");tk.Label(card,text="t="+str(item.get("t","—")),fg="#89a0b8",bg="#10243a",width=18,anchor="w").pack(side="left")
+            tk.Label(card,text="可写" if rw=="rw" else "只读",fg="#4fe0a2" if rw=="rw" else "#89a0b8",bg="#10243a",font=("Segoe UI",9,"bold"),width=8).pack(side="left")
+            if rw=="rw":
+                ent=tk.Entry(card,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=14);ent.pack(side="left",padx=6);ent.insert(0,str(item.get("v","")))
+                tk.Button(card,text="写入",command=lambda t=tag,e=ent:self.write_point(sn,dev_id,t,e.get()),bg="#266fbd",fg="white",relief="flat",padx=10).pack(side="left",padx=4)
     def write_point(self,sn,dev_id,tag,value):
         try:self.mqtt.publish(sn,"s",{"t":"set","d":{str(dev_id):{tag:value,"mid":int(time.time())%10000}}});self.event("/s/"+sn,"dev_id="+str(dev_id)+" "+tag+"="+value)
         except Exception as e:messagebox.showerror("写入失败",str(e))
