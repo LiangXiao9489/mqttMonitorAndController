@@ -91,7 +91,9 @@ class App:
         try:
             data=json.load(open(CFG,encoding="utf-8"))
             # sys_need_reboot 是设备运行态，不能用上次运行的缓存决定本次启动画面。
-            for d in data:d["sys_need_reboot"]="0"
+            for d in data:
+                d["sys_need_reboot"]="0"
+                d["sys_last_error"]=""
             return data
         except:return []
     def save(self):json.dump(self.devices,open(CFG,"w",encoding="utf-8"),ensure_ascii=False,indent=2)
@@ -118,7 +120,7 @@ class App:
         self.meta=tk.Label(right,text="",fg="#89a0b8",bg="#07111f");self.meta.pack(anchor="w",pady=(4,16))
         self.info=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1)
         self.fields={}
-        for i,(label,key) in enumerate([("型号","model"),("固件","fw"),("IP","ip"),("CSQ","csq"),("IMEI","imei"),("运行秒数","uptime_s"),("当前上报间隔","upload_interval_min"),("当前变化检测","change_check_sec"),("当前定时上报","report_real_enable"),("当前变化上报","report_change_enable"),("当前写穿透","write_through_en"),("当前点表编号","point_table_id"),("需要重启","sys_need_reboot")]):
+        for i,(label,key) in enumerate([("型号","model"),("固件","fw"),("IP","ip"),("CSQ","csq"),("IMEI","imei"),("运行秒数","uptime_s"),("当前上报间隔","upload_interval_min"),("当前变化检测","change_check_sec"),("当前定时上报","report_real_enable"),("当前变化上报","report_change_enable"),("当前写穿透","write_through_en"),("当前点表编号","point_table_id"),("需要重启","sys_need_reboot"),("最近一次错误","sys_last_error")]):
             box=tk.Frame(self.info,bg="#0d1b2d");box.grid(row=i//3,column=i%3,sticky="ew",padx=14,pady=12);self.info.grid_columnconfigure(i%3,weight=1);tk.Label(box,text=label,fg="#89a0b8",bg="#0d1b2d").pack(anchor="w");v=tk.Label(box,text="—",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",12,"bold"));v.pack(anchor="w");self.fields[key]=v
         self.gateway_editor=tk.Frame(right,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1)
         self.gateway_entries={}
@@ -167,6 +169,8 @@ class App:
             for k,v in self.fields.items():v.configure(text=str(d.get(k,"—")))
             reboot=str(d.get("sys_need_reboot","0")) in ("1","true","True")
             self.fields["sys_need_reboot"].configure(fg="#ff6b7a" if reboot else "#4fe0a2",text="需要重启" if reboot else "不需要")
+            last_error=str(d.get("sys_last_error","") or "")
+            self.fields["sys_last_error"].configure(fg="#ff6b7a" if last_error else "#4fe0a2",text=("最近一次错误："+last_error) if last_error else "无错误")
             for tag,ent in self.gateway_entries.items():ent.delete(0,"end");ent.insert(0,str(d.get(tag,"")))
         else:
             dev=d.get("attached",{}).get(self.selected_dev,{})
@@ -238,13 +242,25 @@ class App:
                 reply_mid=body.get("mid") if isinstance(body,dict) else None;pending=self.pending_writes.pop(str(reply_mid),None) if reply_mid is not None else None
                 if pending:
                     if result.get("success")=="all": self.root.after(0,lambda:self.gateway_status.configure(text="网关参数写入成功",fg="#4fe0a2"))
-                    else:self.root.after(0,lambda:self.gateway_status.configure(text="网关参数写入失败："+str(result),fg="#ff6b7a"))
+                    else:
+                        self.root.after(0,lambda:self.gateway_status.configure(text="网关参数写入失败："+str(result),fg="#ff6b7a"))
+                        self.query_last_error(sn)
             elif obj.get("t") in ("callack","change","real"):
                 self.gateway_read_id+=1
                 self.root.after(0,lambda:self.gateway_status.configure(text="网关参数已更新 · "+time.strftime("%H:%M:%S"),fg="#4fe0a2"))
             for tag,item in body.items():
                 if isinstance(item,dict) and "v" in item:d[tag]=item["v"]
+            self.root.after(0,lambda:self.update_gateway_view(d))
         self.save();self.event(topic,raw);self.root.after(0,self.refresh_live_view)
+    def update_gateway_view(self,d):
+        if self.selected_dev is not None or not self.devices:return
+        for k,v in self.fields.items():v.configure(text=str(d.get(k,"—")))
+        reboot=str(d.get("sys_need_reboot","0")) in ("1","true","True")
+        self.fields["sys_need_reboot"].configure(fg="#ff6b7a" if reboot else "#4fe0a2",text="需要重启" if reboot else "不需要")
+        last_error=str(d.get("sys_last_error","") or "")
+        self.fields["sys_last_error"].configure(fg="#ff6b7a" if last_error else "#4fe0a2",text=("最近一次错误："+last_error) if last_error else "无错误")
+        for tag,ent in self.gateway_entries.items():
+            ent.delete(0,"end");ent.insert(0,str(d.get(tag,"")))
     def refresh_live_view(self):
         """消息到达后更新当前视图，不重置左侧选中项。"""
         current=self.selected_dev
@@ -269,6 +285,11 @@ class App:
         if not self.devices:return
         d=self.devices[self.selected];self.gateway_read_id+=1;read_id=self.gateway_read_id;self.gateway_status.configure(text="正在读取网关参数…",fg="#ffc857");self.mqtt.publish(d["sn"],"s2",{"t":"call","d":{d["sn"]:{"ts":[],"mid":int(time.time())%10000}}})
         self.root.after(10000,lambda:self.gateway_timeout(read_id))
+    def query_last_error(self,sn):
+        """写入失败后自动读取设备保存在运行态中的最后错误。"""
+        try:
+            self.mqtt.publish(sn,"s2",{"t":"call","d":{sn:{"ts":["sys_last_error"],"mid":int(time.time()*1000)%100000000}}})
+        except Exception as e:self.event("read","读取 sys_last_error 失败："+str(e))
     def query_all_gateways(self):
         for d in self.devices:
             try:self.mqtt.publish(d["sn"],"s2",{"t":"call","d":{d["sn"]:{"ts":[],"mid":int(time.time())%10000}}})
