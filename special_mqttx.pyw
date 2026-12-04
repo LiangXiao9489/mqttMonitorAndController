@@ -39,6 +39,7 @@ class MQTT:
                 if k!=0x20 or d[1]!=0: raise RuntimeError("Broker 拒绝连接")
                 self.subscribe()
                 self.app.event("broker","已连接 broker.emqx.io:1883")
+                self.app.root.after(500,self.app.query_all_gateways)
                 last_ping=time.monotonic()
                 while not self.stop:
                     # 心跳不能只放在 socket.timeout 分支；有业务消息持续到达时也必须定时发送。
@@ -87,7 +88,11 @@ class App:
         self.style=ttk.Style(); self.style.theme_use("clam"); self.style.configure("Treeview",rowheight=34,background="#102238",foreground="#e9f2fb",fieldbackground="#102238"); self.style.configure("TButton",padding=8)
         self.build(); self.mqtt=MQTT(self); self.mqtt.start()
     def load(self):
-        try:return json.load(open(CFG,encoding="utf-8"))
+        try:
+            data=json.load(open(CFG,encoding="utf-8"))
+            # sys_need_reboot 是设备运行态，不能用上次运行的缓存决定本次启动画面。
+            for d in data:d["sys_need_reboot"]="0"
+            return data
         except:return []
     def save(self):json.dump(self.devices,open(CFG,"w",encoding="utf-8"),ensure_ascii=False,indent=2)
     def normalize_value(self,value):
@@ -113,13 +118,18 @@ class App:
         self.meta=tk.Label(right,text="",fg="#89a0b8",bg="#07111f");self.meta.pack(anchor="w",pady=(4,16))
         self.info=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1)
         self.fields={}
-        for i,(label,key) in enumerate([("型号","model"),("固件","fw"),("IP","ip"),("CSQ","csq"),("IMEI","imei"),("运行秒数","uptime_s")]):
+        for i,(label,key) in enumerate([("型号","model"),("固件","fw"),("IP","ip"),("CSQ","csq"),("IMEI","imei"),("运行秒数","uptime_s"),("当前上报间隔","upload_interval_min"),("当前变化检测","change_check_sec"),("当前定时上报","report_real_enable"),("当前变化上报","report_change_enable"),("当前写穿透","write_through_en"),("当前点表编号","point_table_id"),("需要重启","sys_need_reboot")]):
             box=tk.Frame(self.info,bg="#0d1b2d");box.grid(row=i//3,column=i%3,sticky="ew",padx=14,pady=12);self.info.grid_columnconfigure(i%3,weight=1);tk.Label(box,text=label,fg="#89a0b8",bg="#0d1b2d").pack(anchor="w");v=tk.Label(box,text="—",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",12,"bold"));v.pack(anchor="w");self.fields[key]=v
         self.gateway_editor=tk.Frame(right,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1)
         self.gateway_entries={}
         for i,(tag,label) in enumerate([("upload_interval_min","上报间隔"),("change_check_sec","变化检测"),("report_real_enable","定时上报"),("report_change_enable","变化上报"),("write_through_en","写穿透"),("point_table_id","点表编号")]):
             box=tk.Frame(self.gateway_editor,bg="#10243a");box.grid(row=0,column=i,sticky="ew",padx=8,pady=10);self.gateway_editor.grid_columnconfigure(i,weight=1);tk.Label(box,text=label,fg="#89a0b8",bg="#10243a").pack(anchor="w");ent=tk.Entry(box,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=12);ent.pack(anchor="w",pady=4);self.gateway_entries[tag]=ent
         tk.Button(self.gateway_editor,text="写入网关参数",command=self.write_gateway,bg="#266fbd",fg="white",relief="flat",padx=10).grid(row=0,column=6,padx=10,pady=10)
+        self.gateway_actions=tk.Frame(right,bg="#07111f")
+        tk.Button(self.gateway_actions,text="远程重启",command=lambda:self.gateway_action("reboot"),bg="#8b5a24",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
+        tk.Button(self.gateway_actions,text="恢复出厂设置",command=lambda:self.gateway_action("factoryReset"),bg="#803b4b",fg="white",relief="flat",padx=12,pady=7).pack(side="left")
+        self.gateway_status=tk.Label(right,text="尚未读取网关参数",fg="#89a0b8",bg="#07111f",font=("Segoe UI",9));self.gateway_status.pack(anchor="w",pady=(4,0))
+        self.gateway_read_id=0;self.pending_writes={}
         self.points_title=tk.Label(right,text="设备点位仪表盘",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",13,"bold"));self.points_title.pack(anchor="w",pady=(16,6))
         self.points_area=tk.Frame(right,bg="#07111f");self.points_area.pack(fill="x")
         self.points_canvas=tk.Canvas(self.points_area,bg="#07111f",highlightthickness=0,height=500)
@@ -130,7 +140,7 @@ class App:
         self.points_canvas.bind("<Configure>",lambda e:self.points_canvas.itemconfigure(self.points_window,width=e.width))
         self.points_canvas.bind_all("<MouseWheel>",lambda e:self.points_canvas.yview_scroll(int(-e.delta/120),"units"))
         self.control_bar=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);self.control_bar.pack(fill="x",pady=16)
-        tk.Button(self.control_bar,text="查询网关参数",command=self.call,bg="#266fbd",fg="white",relief="flat",padx=12,pady=8).pack(side="left",padx=14,pady=14)
+        self.query_button=tk.Button(self.control_bar,text="查询网关参数",command=self.call,bg="#266fbd",fg="white",relief="flat",padx=12,pady=8);self.query_button.pack(side="left",padx=14,pady=14)
         self.raw_title=tk.Label(raw_panel,text="原始消息流",fg="#e7f0fb",bg="#06101b",font=("Segoe UI",13,"bold"));self.raw_title.pack(anchor="w",padx=12,pady=(10,4))
         self.log=tk.Text(raw_panel,bg="#06101b",fg="#9eb8cf",insertbackground="white",height=10,relief="flat",font=("Consolas",10));self.log.pack(fill="both",expand=True,padx=10,pady=(4,10))
         self.refresh()
@@ -151,14 +161,20 @@ class App:
             self.title.configure(text="网关 · "+d.get("name","设备"));self.meta.configure(text=d["sn"]+"  ·  网关自身参数")
             self.info.pack(fill="x",before=self.points_title)
             self.gateway_editor.pack(fill="x",before=self.points_title,pady=(8,0))
-            self.points_title.pack_forget();self.points_area.pack_forget();self.control_bar.pack_forget()
+            self.gateway_actions.pack(fill="x",before=self.points_title,pady=(8,0))
+            self.query_button.configure(text="查询网关参数",command=self.call)
+            self.points_title.pack_forget();self.points_area.pack_forget();self.control_bar.pack(fill="x",pady=16)
             for k,v in self.fields.items():v.configure(text=str(d.get(k,"—")))
+            reboot=str(d.get("sys_need_reboot","0")) in ("1","true","True")
+            self.fields["sys_need_reboot"].configure(fg="#ff6b7a" if reboot else "#4fe0a2",text="需要重启" if reboot else "不需要")
             for tag,ent in self.gateway_entries.items():ent.delete(0,"end");ent.insert(0,str(d.get(tag,"")))
         else:
             dev=d.get("attached",{}).get(self.selected_dev,{})
             self.title.configure(text="挂载设备 · dev_id "+self.selected_dev);self.meta.configure(text=d["sn"]+"  ·  点位数量 "+str(len(dev.get("points",{}))))
             self.info.pack_forget()
             self.gateway_editor.pack_forget()
+            self.gateway_actions.pack_forget()
+            self.query_button.configure(text="读取设备全量",command=self.call_device)
             self.points_title.pack(anchor="w",pady=(16,6));self.points_area.pack(fill="x");self.control_bar.pack(fill="x",pady=16)
             for k,v in self.fields.items():v.configure(text=str(dev.get("points",{}).get(k,"—")))
             self.render_points(dev.get("points",{}),self.selected_dev,d["sn"])
@@ -181,14 +197,27 @@ class App:
                 tk.Button(card,text="写入",command=lambda t=tag,e=ent:self.write_point(sn,dev_id,t,e.get()),bg="#266fbd",fg="white",relief="flat",padx=10).pack(side="left",padx=4)
     def write_point(self,sn,dev_id,tag,value):
         value=self.normalize_value(value)
-        try:self.mqtt.publish(sn,"s",{"t":"set","d":{str(dev_id):{tag:value,"mid":int(time.time())%10000}}})
+        mid=int(time.time()*1000)%100000000;self.pending_writes[str(mid)]=("device",tag);self.root.after(10000,lambda:self.write_timeout(mid,tag))
+        try:self.mqtt.publish(sn,"s",{"t":"set","d":{str(dev_id):{tag:value,"mid":mid}}})
         except Exception as e:messagebox.showerror("写入失败",str(e))
     def write_gateway(self):
         if not self.devices:return
         d=self.devices[self.selected]; values={k:self.normalize_value(e.get()) for k,e in self.gateway_entries.items() if e.get()!=""}
-        values["mid"]=int(time.time())%10000
+        mid=int(time.time()*1000)%100000000;values["mid"]=mid;self.pending_writes[str(mid)]=( "gateway","网关参数");self.root.after(10000,lambda:self.write_timeout(mid,"网关参数"))
         try:self.mqtt.publish(d["sn"],"s2",{"t":"set","d":{d["sn"]:values}})
         except Exception as e:messagebox.showerror("写入失败",str(e))
+    def gateway_action(self,action):
+        if not self.devices:return
+        title="远程重启" if action=="reboot" else "恢复出厂设置"
+        if not messagebox.askyesno("确认操作",f"确定要执行“{title}”吗？"):return
+        d=self.devices[self.selected];mid=int(time.time()*1000)%100000000
+        try:self.mqtt.publish(d["sn"],"s2",{"t":"set","d":{d["sn"]:{"sys_action":action,"mid":mid}}})
+        except Exception as e:messagebox.showerror("操作失败",str(e))
+    def write_timeout(self,mid,description):
+        pending=self.pending_writes.pop(str(mid),None)
+        if not pending:return
+        if pending[0]=="gateway":self.gateway_status.configure(text="网关写入超时（10 秒无 setack）",fg="#ff6b7a")
+        self.event("write","写入超时："+description);messagebox.showwarning("写入超时",description+"在 10 秒内没有收到设备确认。")
     def message(self,topic,obj,raw):
         sn=topic.strip("/").split("/")[1];d=next((x for x in self.devices if x["sn"]==sn),None)
         if not d:return
@@ -198,8 +227,21 @@ class App:
                 target=d.setdefault("attached",{}).setdefault(str(dev_id),{"points":{}})
                 for tag,item in dev_body.items():
                     if isinstance(item,dict) and "v" in item:target.setdefault("points",{})[tag]=item
+                if obj.get("t")=="setack" and isinstance(dev_body,dict):
+                    result=dev_body.get("r",{});reply_mid=dev_body.get("mid");pending=self.pending_writes.pop(str(reply_mid),None) if reply_mid is not None else None
+                    if pending:
+                        self.event("write","设备点位写入成功："+pending[1] if result.get("success")=="all" else "设备点位写入失败："+str(result))
         else:
             body=data.get(sn,{})
+            if obj.get("t")=="setack":
+                result=body.get("r",{}) if isinstance(body,dict) else {}
+                reply_mid=body.get("mid") if isinstance(body,dict) else None;pending=self.pending_writes.pop(str(reply_mid),None) if reply_mid is not None else None
+                if pending:
+                    if result.get("success")=="all": self.root.after(0,lambda:self.gateway_status.configure(text="网关参数写入成功",fg="#4fe0a2"))
+                    else:self.root.after(0,lambda:self.gateway_status.configure(text="网关参数写入失败："+str(result),fg="#ff6b7a"))
+            elif obj.get("t") in ("callack","change","real"):
+                self.gateway_read_id+=1
+                self.root.after(0,lambda:self.gateway_status.configure(text="网关参数已更新 · "+time.strftime("%H:%M:%S"),fg="#4fe0a2"))
             for tag,item in body.items():
                 if isinstance(item,dict) and "v" in item:d[tag]=item["v"]
         self.save();self.event(topic,raw);self.root.after(0,self.refresh_live_view)
@@ -225,7 +267,19 @@ class App:
         tk.Button(w,text="保存",command=ok,bg="#266fbd",fg="white",relief="flat",padx=20,pady=7).pack(pady=18)
     def call(self):
         if not self.devices:return
-        d=self.devices[self.selected];self.mqtt.publish(d["sn"],"s2",{"t":"call","d":{d["sn"]:{"ts":[],"mid":int(time.time())%10000}}})
+        d=self.devices[self.selected];self.gateway_read_id+=1;read_id=self.gateway_read_id;self.gateway_status.configure(text="正在读取网关参数…",fg="#ffc857");self.mqtt.publish(d["sn"],"s2",{"t":"call","d":{d["sn"]:{"ts":[],"mid":int(time.time())%10000}}})
+        self.root.after(10000,lambda:self.gateway_timeout(read_id))
+    def query_all_gateways(self):
+        for d in self.devices:
+            try:self.mqtt.publish(d["sn"],"s2",{"t":"call","d":{d["sn"]:{"ts":[],"mid":int(time.time())%10000}}})
+            except Exception:pass
+    def gateway_timeout(self,read_id):
+        if read_id==self.gateway_read_id and self.gateway_status.cget("text")=="正在读取网关参数…":
+            self.gateway_status.configure(text="网关没有响应（超时 10 秒）",fg="#ff6b7a");messagebox.showwarning("读取超时","网关没有在 10 秒内返回参数，请检查 MQTT 连接或设备状态。")
+    def call_device(self):
+        if not self.devices or self.selected_dev is None:return
+        d=self.devices[self.selected];dev_id=str(self.selected_dev)
+        self.mqtt.publish(d["sn"],"s",{"t":"call","d":{dev_id:{"ts":[],"mid":int(time.time())%10000}}})
     def setdo(self,tag,val):
         if not self.devices:return
         d=self.devices[self.selected];dev_id=self.selected_dev or "240";val=self.normalize_value(val);self.mqtt.publish(d["sn"],"s",{"t":"set","d":{dev_id:{tag:val,"mid":int(time.time())%10000}}})
