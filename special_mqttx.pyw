@@ -41,11 +41,11 @@ class MQTT:
                 self.app.event("broker","已连接 broker.emqx.io:1883")
                 last_ping=time.monotonic()
                 while not self.stop:
+                    # 心跳不能只放在 socket.timeout 分支；有业务消息持续到达时也必须定时发送。
+                    if time.monotonic()-last_ping >= 30:
+                        s.sendall(packet(0xC0)); last_ping=time.monotonic()
                     try:k,d=read_packet(s)
                     except socket.timeout:
-                        # MQTT keepalive=60：空闲时主动发送 PINGREQ，避免 Broker 判定连接失活。
-                        if time.monotonic()-last_ping >= 30:
-                            s.sendall(packet(0xC0)); last_ping=time.monotonic()
                         continue
                     if k is None:raise ConnectionError("连接关闭")
                     if k>>4==13: continue  # PINGRESP
@@ -65,7 +65,7 @@ class MQTT:
                 time.sleep(5)
     def subscribe(self):
         sns=[x["sn"] for x in self.app.devices]
-        topics=[f"/{p}/{sn}" for sn in sns for p in ("d","d2","dcr")]
+        topics=[f"/{p}/{sn}" for sn in sns for p in ("d","d2")]
         if not topics:return
         body=struct.pack("!H",1)+b"".join(struct.pack("!H",len(t))+t.encode()+b"\x01" for t in topics)
         self.sock.sendall(packet(0x82,body))
@@ -82,7 +82,7 @@ class MQTT:
 class App:
     def __init__(self,root):
         self.root=root; root.title("MQTTX Control Room"); root.geometry("1180x760"); root.minsize(980,650)
-        self.devices=self.load(); self.selected=0; self.vars={}
+        self.devices=self.load(); self.selected=0; self.selected_dev=None; self.vars={}
         self.style=ttk.Style(); self.style.theme_use("clam"); self.style.configure("Treeview",rowheight=34,background="#102238",foreground="#e9f2fb",fieldbackground="#102238"); self.style.configure("TButton",padding=8)
         self.build(); self.mqtt=MQTT(self); self.mqtt.start()
     def load(self):
@@ -106,6 +106,8 @@ class App:
         self.fields={}
         for i,(label,key) in enumerate([("型号","model"),("固件","fw"),("IP","ip"),("CSQ","csq"),("IMEI","imei"),("运行秒数","uptime_s")]):
             box=tk.Frame(self.info,bg="#0d1b2d");box.grid(row=i//3,column=i%3,sticky="ew",padx=14,pady=12);self.info.grid_columnconfigure(i%3,weight=1);tk.Label(box,text=label,fg="#89a0b8",bg="#0d1b2d").pack(anchor="w");v=tk.Label(box,text="—",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",12,"bold"));v.pack(anchor="w");self.fields[key]=v
+        self.points_title=tk.Label(right,text="设备点位仪表盘",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",13,"bold"));self.points_title.pack(anchor="w",pady=(16,6))
+        self.points_frame=tk.Frame(right,bg="#07111f");self.points_frame.pack(fill="x")
         ctl=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);ctl.pack(fill="x",pady=16)
         tk.Button(ctl,text="查询网关参数",command=self.call,bg="#266fbd",fg="white",relief="flat",padx=12,pady=8).pack(side="left",padx=14,pady=14)
         tk.Button(ctl,text="DO A 开",command=lambda:self.setdo("do_a","1"),bg="#1c8b73",fg="white",relief="flat",padx=12,pady=8).pack(side="left",padx=5,pady=14)
@@ -117,18 +119,54 @@ class App:
     def logline(self,a,b):self.log.insert("end",time.strftime("%H:%M:%S")+"  "+a+"  "+b+"\n");self.log.see("end");self.status.configure(text="● 已连接" if a=="broker" and "已连接" in b else self.status.cget("text"))
     def refresh(self):
         for x in self.tree.get_children():self.tree.delete(x)
-        for i,d in enumerate(self.devices):self.tree.insert("", "end",iid=str(i),values=(d.get("name",""),d["sn"],"在线" if d.get("online") else "等待"))
+        for i,d in enumerate(self.devices):
+            gid="g:"+str(i); self.tree.insert("", "end",iid=gid,values=("网关 · "+d.get("name",""),d["sn"],"在线" if d.get("online") else "等待"),open=True)
+            for dev_id,dev in sorted(d.get("attached",{}).items()):
+                self.tree.insert(gid,"end",iid=f"d:{i}:{dev_id}",values=("  └ 设备 "+str(dev_id),"dev_id="+str(dev_id),str(len(dev.get("points",{})))+" 点"))
     def select(self,e=None):
         s=self.tree.selection()
         if not s:return
-        self.selected=int(s[0]);d=self.devices[self.selected];self.title.configure(text=d.get("name","设备"));self.meta.configure(text=d["sn"])
-        for k,v in self.fields.items():v.configure(text=str(d.get(k,d.get("points",{}).get(k,"—"))))
+        ident=s[0].split(":"); self.selected=int(ident[1]); d=self.devices[self.selected]; self.selected_dev=ident[2] if ident[0]=="d" else None
+        if self.selected_dev is None:
+            self.title.configure(text="网关 · "+d.get("name","设备"));self.meta.configure(text=d["sn"]+"  ·  网关自身参数")
+            for k,v in self.fields.items():v.configure(text=str(d.get(k,"—")))
+        else:
+            dev=d.get("attached",{}).get(self.selected_dev,{})
+            self.title.configure(text="挂载设备 · dev_id "+self.selected_dev);self.meta.configure(text=d["sn"]+"  ·  点位数量 "+str(len(dev.get("points",{}))))
+            for k,v in self.fields.items():v.configure(text=str(dev.get("points",{}).get(k,"—")))
+            self.render_points(dev.get("points",{}),self.selected_dev,d["sn"])
+        if self.selected_dev is None:self.render_points({},None,d["sn"])
+    def render_points(self,points,dev_id,sn):
+        for w in self.points_frame.winfo_children():w.destroy()
+        if dev_id is None:
+            tk.Label(self.points_frame,text="选择左侧的挂载设备查看点位卡片",fg="#89a0b8",bg="#07111f").pack(anchor="w")
+            return
+        order=[("something1","rw"),("coilDemo","rw"),("multiInputReg","r"),("multiHoldingReg","rw"),("deviceSn","r"),("something2","rw"),("something3","rw"),("coilDemo2","rw"),("coilDemo3","rw"),("discreteInputA","r"),("discreteInputB","r"),("discreteInputC","r"),("discreteInputD","r"),("测试机组状态","r")]
+        for idx in range(0,len(order),3):
+            row=tk.Frame(self.points_frame,bg="#07111f");row.pack(fill="x",pady=4)
+            for tag,rw in order[idx:idx+3]:
+                item=points.get(tag,{}) if isinstance(points.get(tag,{}),dict) else {"v":points.get(tag,"—")}; card=tk.Frame(row,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1);card.pack(side="left",fill="both",expand=True,padx=(0,8))
+                tk.Label(card,text=tag,fg="#89a0b8",bg="#10243a",font=("Segoe UI",9,"bold")).pack(anchor="w",padx=10,pady=(8,0)); val=tk.StringVar(value=str(item.get("v","—"))); tk.Label(card,textvariable=val,fg="#e7f0fb",bg="#10243a",font=("Segoe UI",16,"bold")).pack(anchor="w",padx=10)
+                foot=tk.Frame(card,bg="#10243a");foot.pack(fill="x",padx=10,pady=(0,8));tk.Label(foot,text="q="+str(item.get("q","—")),fg="#54d6ff",bg="#10243a",font=("Segoe UI",8)).pack(side="left");tk.Label(foot,text=rw,fg="#4fe0a2" if rw=="rw" else "#89a0b8",bg="#10243a",font=("Segoe UI",8,"bold")).pack(side="right")
+                if rw=="rw":
+                    ent=tk.Entry(card,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=12);ent.pack(side="left",padx=(10,4),pady=(0,8));ent.insert(0,str(item.get("v","")))
+                    tk.Button(card,text="写入",command=lambda t=tag,e=ent:self.write_point(sn,dev_id,t,e.get()),bg="#266fbd",fg="white",relief="flat",padx=7).pack(side="right",padx=(0,10),pady=(0,8))
+    def write_point(self,sn,dev_id,tag,value):
+        try:self.mqtt.publish(sn,"s",{"t":"set","d":{str(dev_id):{tag:value,"mid":int(time.time())%10000}}});self.event("/s/"+sn,"dev_id="+str(dev_id)+" "+tag+"="+value)
+        except Exception as e:messagebox.showerror("写入失败",str(e))
     def message(self,topic,obj,raw):
         sn=topic.strip("/").split("/")[1];d=next((x for x in self.devices if x["sn"]==sn),None)
         if not d:return
-        d["online"]=True;d["last"]="刚刚"; data=obj.get("d",{}); body=data.get("240") or data.get(sn) or {}
-        for tag,item in body.items():
-            if isinstance(item,dict) and "v" in item:d.setdefault("points",{})[tag]=item["v"];d[tag]=item["v"]
+        d["online"]=True;d["last"]="刚刚"; data=obj.get("d",{})
+        if topic.startswith("/d/"):
+            for dev_id,dev_body in data.items():
+                target=d.setdefault("attached",{}).setdefault(str(dev_id),{"points":{}})
+                for tag,item in dev_body.items():
+                    if isinstance(item,dict) and "v" in item:target.setdefault("points",{})[tag]=item
+        else:
+            body=data.get(sn,{})
+            for tag,item in body.items():
+                if isinstance(item,dict) and "v" in item:d[tag]=item["v"]
         self.save();self.event(topic,raw[:260]);self.root.after(0,self.refresh);self.root.after(0,self.select)
     def add(self):
         w=tk.Toplevel(self.root);w.title("添加设备");w.configure(bg="#0d1b2d");w.geometry("400x210")
@@ -144,6 +182,6 @@ class App:
         d=self.devices[self.selected];self.mqtt.publish(d["sn"],"s2",{"t":"call","d":{d["sn"]:{"ts":[],"mid":int(time.time())%10000}}});self.event("/s2/"+d["sn"],"call sent")
     def setdo(self,tag,val):
         if not self.devices:return
-        d=self.devices[self.selected];self.mqtt.publish(d["sn"],"s",{"t":"set","d":{"240":{tag:val,"mid":int(time.time())%10000}}});self.event("/s/"+d["sn"],tag+"="+val)
+        d=self.devices[self.selected];dev_id=self.selected_dev or "240";self.mqtt.publish(d["sn"],"s",{"t":"set","d":{dev_id:{tag:val,"mid":int(time.time())%10000}}});self.event("/s/"+d["sn"],"dev_id="+dev_id+" "+tag+"="+val)
 root=tk.Tk();App(root);root.mainloop()
 
