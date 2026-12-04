@@ -117,8 +117,6 @@ class App:
         self.points_canvas.bind_all("<MouseWheel>",lambda e:self.points_canvas.yview_scroll(int(-e.delta/120),"units"))
         ctl=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);ctl.pack(fill="x",pady=16)
         tk.Button(ctl,text="查询网关参数",command=self.call,bg="#266fbd",fg="white",relief="flat",padx=12,pady=8).pack(side="left",padx=14,pady=14)
-        tk.Button(ctl,text="DO A 开",command=lambda:self.setdo("do_a","1"),bg="#1c8b73",fg="white",relief="flat",padx=12,pady=8).pack(side="left",padx=5,pady=14)
-        tk.Button(ctl,text="DO A 关",command=lambda:self.setdo("do_a","0"),bg="#713648",fg="white",relief="flat",padx=12,pady=8).pack(side="left",padx=5,pady=14)
         tk.Label(right,text="原始消息流",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",13,"bold")).pack(anchor="w")
         self.log=tk.Text(right,bg="#06101b",fg="#9eb8cf",insertbackground="white",height=16,relief="flat",font=("Consolas",10));self.log.pack(fill="both",expand=True,pady=(8,0))
         self.refresh()
@@ -175,7 +173,16 @@ class App:
             body=data.get(sn,{})
             for tag,item in body.items():
                 if isinstance(item,dict) and "v" in item:d[tag]=item["v"]
-        self.save();self.event(topic,raw[:260]);self.root.after(0,self.refresh);self.root.after(0,self.select)
+        self.save();self.event(topic,raw[:260]);self.root.after(0,self.refresh_live_view)
+    def refresh_live_view(self):
+        """消息到达后更新当前视图，不重置左侧选中项。"""
+        current=self.selected_dev
+        self.refresh()
+        if current is not None and self.selected < len(self.devices):
+            d=self.devices[self.selected]; dev=d.get("attached",{}).get(str(current),{})
+            self.selected_dev=str(current)
+            self.tree.selection_set("d:"+str(self.selected)+":"+str(current))
+            self.render_points(dev.get("points",{}),str(current),d["sn"])
     def add(self):
         w=tk.Toplevel(self.root);w.title("添加设备");w.configure(bg="#0d1b2d");w.geometry("400x210")
         tk.Label(w,text="设备名称",fg="white",bg="#0d1b2d").pack(anchor="w",padx=20,pady=(18,4));name=tk.Entry(w);name.pack(fill="x",padx=20)
