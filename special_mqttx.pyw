@@ -1,0 +1,143 @@
+import json, os, queue, socket, struct, threading, time, tkinter as tk
+from tkinter import ttk, messagebox
+
+BROKER="broker.emqx.io"; PORT=1883
+BASE=os.path.dirname(os.path.abspath(__file__)); CFG=os.path.join(BASE,"devices.json")
+
+def enc(n):
+    b=b""
+    while True:
+        x=n%128; n//=128; b+=bytes([x+(128 if n else 0)])
+        if not n:return b
+def packet(k,p=b""):return bytes([k])+enc(len(p))+p
+def read_packet(s):
+    h=s.recv(1)
+    if not h:return None,None
+    m=n=1 if False else 1; n=0
+    while True:
+        c=s.recv(1)[0]; n+=(c&127)*m
+        if not c&128:break
+        m*=128
+    d=b""
+    while len(d)<n:
+        x=s.recv(n-len(d))
+        if not x:return None,None
+        d+=x
+    return h[0],d
+
+class MQTT:
+    def __init__(self, app):
+        self.app=app; self.sock=None; self.stop=False; self.lock=threading.Lock()
+    def start(self): threading.Thread(target=self.run,daemon=True).start()
+    def run(self):
+        while not self.stop:
+            try:
+                s=socket.create_connection((BROKER,PORT),10); s.settimeout(1); self.sock=s
+                cid=("specialMQTTX_"+str(os.getpid())).encode()
+                body=struct.pack("!H4sBBH",4,b"MQTT",4,2,60)+struct.pack("!H",len(cid))+cid
+                s.sendall(packet(0x10,body)); k,d=read_packet(s)
+                if k!=0x20 or d[1]!=0: raise RuntimeError("Broker 拒绝连接")
+                self.subscribe()
+                self.app.event("broker","已连接 broker.emqx.io:1883")
+                while not self.stop:
+                    try:k,d=read_packet(s)
+                    except socket.timeout:continue
+                    if k is None:raise ConnectionError("连接关闭")
+                    if k>>4==3:
+                        qos=(k>>1)&3
+                        n=struct.unpack("!H",d[:2])[0]; pos=2+n; topic=d[2:pos].decode(errors="replace")
+                        if qos==1:
+                            packet_id=d[pos:pos+2]; pos+=2
+                            s.sendall(packet(0x40,packet_id))
+                        elif qos==2:
+                            pos+=2
+                        raw=d[pos:].decode(errors="replace")
+                        try:self.app.message(topic,json.loads(raw),raw)
+                        except Exception as e:self.app.event(topic,"JSON 解析失败: "+str(e))
+            except Exception as e:
+                self.app.event("broker","连接失败，5 秒后重试: "+str(e))
+                time.sleep(5)
+    def subscribe(self):
+        sns=[x["sn"] for x in self.app.devices]
+        topics=[f"/{p}/{sn}" for sn in sns for p in ("d","d2","dcr")]
+        if not topics:return
+        body=struct.pack("!H",1)+b"".join(struct.pack("!H",len(t))+t.encode()+b"\x01" for t in topics)
+        self.sock.sendall(packet(0x82,body))
+        self.app.event("broker","已订阅 "+str(len(topics))+" 个 Topic")
+    def reconnect_subscribe(self):
+        try:
+            if self.sock:self.sock.shutdown(socket.SHUT_RDWR)
+        except:pass
+    def publish(self,sn,prefix,obj):
+        if not self.sock:raise RuntimeError("MQTT 尚未连接")
+        t=f"/{prefix}/{sn}"; raw=json.dumps(obj,ensure_ascii=False,separators=(",",":")).encode()
+        self.sock.sendall(packet(0x30,struct.pack("!H",len(t))+t.encode()+raw))
+
+class App:
+    def __init__(self,root):
+        self.root=root; root.title("MQTTX Control Room"); root.geometry("1180x760"); root.minsize(980,650)
+        self.devices=self.load(); self.selected=0; self.vars={}
+        self.style=ttk.Style(); self.style.theme_use("clam"); self.style.configure("Treeview",rowheight=34,background="#102238",foreground="#e9f2fb",fieldbackground="#102238"); self.style.configure("TButton",padding=8)
+        self.build(); self.mqtt=MQTT(self); self.mqtt.start()
+    def load(self):
+        try:return json.load(open(CFG,encoding="utf-8"))
+        except:return []
+    def save(self):json.dump(self.devices,open(CFG,"w",encoding="utf-8"),ensure_ascii=False,indent=2)
+    def build(self):
+        self.root.configure(bg="#07111f"); top=tk.Frame(self.root,bg="#07111f"); top.pack(fill="x",padx=24,pady=20)
+        tk.Label(top,text="MQTTX CONTROL ROOM",fg="#54d6ff",bg="#07111f",font=("Segoe UI",11,"bold")).pack(anchor="w")
+        tk.Label(top,text="实时设备监控",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",25,"bold")).pack(anchor="w")
+        self.status=tk.Label(top,text="● 正在连接",fg="#ffc857",bg="#07111f",font=("Segoe UI",11));self.status.pack(anchor="e")
+        body=tk.Frame(self.root,bg="#07111f");body.pack(fill="both",expand=True,padx=24,pady=(0,24))
+        left=tk.Frame(body,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);left.pack(side="left",fill="y",padx=(0,16))
+        tk.Label(left,text="设备列表",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",14,"bold")).pack(anchor="w",padx=16,pady=14)
+        self.tree=ttk.Treeview(left,columns=("name","sn","state"),show="headings",height=18);self.tree.heading("name",text="名称");self.tree.heading("sn",text="SN");self.tree.heading("state",text="状态");self.tree.column("name",width=140);self.tree.column("sn",width=145);self.tree.column("state",width=60);self.tree.pack(padx=10);self.tree.bind("<<TreeviewSelect>>",self.select)
+        tk.Button(left,text="＋ 添加设备",command=self.add,bg="#266fbd",fg="white",relief="flat",padx=16,pady=8).pack(fill="x",padx=16,pady=16)
+        right=tk.Frame(body,bg="#07111f");right.pack(side="left",fill="both",expand=True)
+        self.title=tk.Label(right,text="请选择设备",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",18,"bold"));self.title.pack(anchor="w")
+        self.meta=tk.Label(right,text="",fg="#89a0b8",bg="#07111f");self.meta.pack(anchor="w",pady=(4,16))
+        self.info=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);self.info.pack(fill="x")
+        self.fields={}
+        for i,(label,key) in enumerate([("型号","model"),("固件","fw"),("IP","ip"),("CSQ","csq"),("IMEI","imei"),("运行秒数","uptime_s")]):
+            box=tk.Frame(self.info,bg="#0d1b2d");box.grid(row=i//3,column=i%3,sticky="ew",padx=14,pady=12);self.info.grid_columnconfigure(i%3,weight=1);tk.Label(box,text=label,fg="#89a0b8",bg="#0d1b2d").pack(anchor="w");v=tk.Label(box,text="—",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",12,"bold"));v.pack(anchor="w");self.fields[key]=v
+        ctl=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);ctl.pack(fill="x",pady=16)
+        tk.Button(ctl,text="查询网关参数",command=self.call,bg="#266fbd",fg="white",relief="flat",padx=12,pady=8).pack(side="left",padx=14,pady=14)
+        tk.Button(ctl,text="DO A 开",command=lambda:self.setdo("do_a","1"),bg="#1c8b73",fg="white",relief="flat",padx=12,pady=8).pack(side="left",padx=5,pady=14)
+        tk.Button(ctl,text="DO A 关",command=lambda:self.setdo("do_a","0"),bg="#713648",fg="white",relief="flat",padx=12,pady=8).pack(side="left",padx=5,pady=14)
+        tk.Label(right,text="原始消息流",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",13,"bold")).pack(anchor="w")
+        self.log=tk.Text(right,bg="#06101b",fg="#9eb8cf",insertbackground="white",height=16,relief="flat",font=("Consolas",10));self.log.pack(fill="both",expand=True,pady=(8,0))
+        self.refresh()
+    def event(self,a,b):self.root.after(0,lambda:self.logline(a,b))
+    def logline(self,a,b):self.log.insert("end",time.strftime("%H:%M:%S")+"  "+a+"  "+b+"\n");self.log.see("end");self.status.configure(text="● 已连接" if a=="broker" and "已连接" in b else self.status.cget("text"))
+    def refresh(self):
+        for x in self.tree.get_children():self.tree.delete(x)
+        for i,d in enumerate(self.devices):self.tree.insert("", "end",iid=str(i),values=(d.get("name",""),d["sn"],"在线" if d.get("online") else "等待"))
+    def select(self,e=None):
+        s=self.tree.selection()
+        if not s:return
+        self.selected=int(s[0]);d=self.devices[self.selected];self.title.configure(text=d.get("name","设备"));self.meta.configure(text=d["sn"])
+        for k,v in self.fields.items():v.configure(text=str(d.get(k,d.get("points",{}).get(k,"—"))))
+    def message(self,topic,obj,raw):
+        sn=topic.strip("/").split("/")[1];d=next((x for x in self.devices if x["sn"]==sn),None)
+        if not d:return
+        d["online"]=True;d["last"]="刚刚"; data=obj.get("d",{}); body=data.get("240") or data.get(sn) or {}
+        for tag,item in body.items():
+            if isinstance(item,dict) and "v" in item:d.setdefault("points",{})[tag]=item["v"];d[tag]=item["v"]
+        self.save();self.event(topic,raw[:260]);self.root.after(0,self.refresh);self.root.after(0,self.select)
+    def add(self):
+        w=tk.Toplevel(self.root);w.title("添加设备");w.configure(bg="#0d1b2d");w.geometry("400x210")
+        tk.Label(w,text="设备名称",fg="white",bg="#0d1b2d").pack(anchor="w",padx=20,pady=(18,4));name=tk.Entry(w);name.pack(fill="x",padx=20)
+        tk.Label(w,text="SN（16位大写十六进制）",fg="white",bg="#0d1b2d").pack(anchor="w",padx=20,pady=(10,4));sn=tk.Entry(w);sn.pack(fill="x",padx=20)
+        def ok():
+            x=sn.get().strip().upper()
+            if len(x)!=16 or any(c not in "0123456789ABCDEF" for c in x):return messagebox.showerror("错误","SN 格式不正确")
+            self.devices.append({"name":name.get().strip() or "新设备","sn":x,"online":False,"points":{}});self.save();self.refresh();self.mqtt.reconnect_subscribe();w.destroy()
+        tk.Button(w,text="保存",command=ok,bg="#266fbd",fg="white",relief="flat",padx=20,pady=7).pack(pady=18)
+    def call(self):
+        if not self.devices:return
+        d=self.devices[self.selected];self.mqtt.publish(d["sn"],"s2",{"t":"call","d":{d["sn"]:{"ts":[],"mid":int(time.time())%10000}}});self.event("/s2/"+d["sn"],"call sent")
+    def setdo(self,tag,val):
+        if not self.devices:return
+        d=self.devices[self.selected];self.mqtt.publish(d["sn"],"s",{"t":"set","d":{"240":{tag:val,"mid":int(time.time())%10000}}});self.event("/s/"+d["sn"],tag+"="+val)
+root=tk.Tk();App(root);root.mainloop()
+

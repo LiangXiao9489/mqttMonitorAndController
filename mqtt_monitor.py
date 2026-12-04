@@ -43,9 +43,15 @@ def on_message(topic,obj,raw):
         for d in devices:
             if d["sn"]==sn:
                 d["online"]=True; d["last"]="刚刚"; d["lastPayload"]=obj
-                body=obj.get("d",{}).get("240",{}) if isinstance(obj,dict) else {}
+                data=obj.get("d",{}) if isinstance(obj,dict) else {}
+                # 业务数据使用 dev_id（通常为 240），网关 /d2 数据使用 SN 作为 key。
+                body=data.get("240") or data.get(sn) or {}
                 for tag,item in body.items():
-                    if isinstance(item,dict) and "v" in item:d.setdefault("points",{})[tag]=item["v"]
+                    if isinstance(item,dict) and "v" in item:
+                        value=item["v"]
+                        d.setdefault("points",{})[tag]=value
+                        if topic.startswith("/d2/"):
+                            d[tag]=value
                 break
     events.put({"type":"message","topic":topic,"payload":obj,"raw":raw})
 def mqtt_worker():
