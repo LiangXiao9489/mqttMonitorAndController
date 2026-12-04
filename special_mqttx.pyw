@@ -78,6 +78,7 @@ class MQTT:
         if not self.sock:raise RuntimeError("MQTT 尚未连接")
         t=f"/{prefix}/{sn}"; raw=json.dumps(obj,ensure_ascii=False,separators=(",",":")).encode()
         self.sock.sendall(packet(0x30,struct.pack("!H",len(t))+t.encode()+raw))
+        self.app.event(t,raw.decode("utf-8",errors="replace"))
 
 class App:
     def __init__(self,root):
@@ -89,6 +90,12 @@ class App:
         try:return json.load(open(CFG,encoding="utf-8"))
         except:return []
     def save(self):json.dump(self.devices,open(CFG,"w",encoding="utf-8"),ensure_ascii=False,indent=2)
+    def normalize_value(self,value):
+        if isinstance(value,bool):return "1" if value else "0"
+        text=str(value).strip().lower()
+        if text=="true":return "1"
+        if text=="false":return "0"
+        return str(value).strip()
     def build(self):
         self.root.configure(bg="#07111f"); top=tk.Frame(self.root,bg="#07111f"); top.pack(fill="x",padx=24,pady=20)
         tk.Label(top,text="MQTTX CONTROL ROOM",fg="#54d6ff",bg="#07111f",font=("Segoe UI",11,"bold")).pack(anchor="w")
@@ -99,26 +106,33 @@ class App:
         tk.Label(left,text="设备列表",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",14,"bold")).pack(anchor="w",padx=16,pady=14)
         self.tree=ttk.Treeview(left,columns=("name","sn","state"),show="headings",height=18);self.tree.heading("name",text="名称");self.tree.heading("sn",text="SN");self.tree.heading("state",text="状态");self.tree.column("name",width=140);self.tree.column("sn",width=145);self.tree.column("state",width=60);self.tree.pack(padx=10);self.tree.bind("<<TreeviewSelect>>",self.select)
         tk.Button(left,text="＋ 添加设备",command=self.add,bg="#266fbd",fg="white",relief="flat",padx=16,pady=8).pack(fill="x",padx=16,pady=16)
-        right=tk.Frame(body,bg="#07111f");right.pack(side="left",fill="both",expand=True)
+        split=ttk.PanedWindow(body,orient="horizontal");split.pack(side="left",fill="both",expand=True)
+        right=tk.Frame(split,bg="#07111f");raw_panel=tk.Frame(split,bg="#06101b",width=390)
+        split.add(right,weight=4);split.add(raw_panel,weight=2)
         self.title=tk.Label(right,text="请选择设备",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",18,"bold"));self.title.pack(anchor="w")
         self.meta=tk.Label(right,text="",fg="#89a0b8",bg="#07111f");self.meta.pack(anchor="w",pady=(4,16))
         self.info=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1)
         self.fields={}
         for i,(label,key) in enumerate([("型号","model"),("固件","fw"),("IP","ip"),("CSQ","csq"),("IMEI","imei"),("运行秒数","uptime_s")]):
             box=tk.Frame(self.info,bg="#0d1b2d");box.grid(row=i//3,column=i%3,sticky="ew",padx=14,pady=12);self.info.grid_columnconfigure(i%3,weight=1);tk.Label(box,text=label,fg="#89a0b8",bg="#0d1b2d").pack(anchor="w");v=tk.Label(box,text="—",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",12,"bold"));v.pack(anchor="w");self.fields[key]=v
+        self.gateway_editor=tk.Frame(right,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1)
+        self.gateway_entries={}
+        for i,(tag,label) in enumerate([("upload_interval_min","上报间隔"),("change_check_sec","变化检测"),("report_real_enable","定时上报"),("report_change_enable","变化上报"),("write_through_en","写穿透"),("point_table_id","点表编号")]):
+            box=tk.Frame(self.gateway_editor,bg="#10243a");box.grid(row=0,column=i,sticky="ew",padx=8,pady=10);self.gateway_editor.grid_columnconfigure(i,weight=1);tk.Label(box,text=label,fg="#89a0b8",bg="#10243a").pack(anchor="w");ent=tk.Entry(box,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=12);ent.pack(anchor="w",pady=4);self.gateway_entries[tag]=ent
+        tk.Button(self.gateway_editor,text="写入网关参数",command=self.write_gateway,bg="#266fbd",fg="white",relief="flat",padx=10).grid(row=0,column=6,padx=10,pady=10)
         self.points_title=tk.Label(right,text="设备点位仪表盘",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",13,"bold"));self.points_title.pack(anchor="w",pady=(16,6))
-        points_area=tk.Frame(right,bg="#07111f");points_area.pack(fill="x")
-        self.points_canvas=tk.Canvas(points_area,bg="#07111f",highlightthickness=0,height=500)
-        points_scroll=ttk.Scrollbar(points_area,orient="vertical",command=self.points_canvas.yview);points_scroll.pack(side="right",fill="y")
+        self.points_area=tk.Frame(right,bg="#07111f");self.points_area.pack(fill="x")
+        self.points_canvas=tk.Canvas(self.points_area,bg="#07111f",highlightthickness=0,height=500)
+        points_scroll=ttk.Scrollbar(self.points_area,orient="vertical",command=self.points_canvas.yview);points_scroll.pack(side="right",fill="y")
         self.points_canvas.pack(side="left",fill="both",expand=True);self.points_canvas.configure(yscrollcommand=points_scroll.set)
         self.points_frame=tk.Frame(self.points_canvas,bg="#07111f");self.points_window=self.points_canvas.create_window((0,0),window=self.points_frame,anchor="nw")
         self.points_frame.bind("<Configure>",lambda e:self.points_canvas.configure(scrollregion=self.points_canvas.bbox("all")))
         self.points_canvas.bind("<Configure>",lambda e:self.points_canvas.itemconfigure(self.points_window,width=e.width))
         self.points_canvas.bind_all("<MouseWheel>",lambda e:self.points_canvas.yview_scroll(int(-e.delta/120),"units"))
-        ctl=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);ctl.pack(fill="x",pady=16)
-        tk.Button(ctl,text="查询网关参数",command=self.call,bg="#266fbd",fg="white",relief="flat",padx=12,pady=8).pack(side="left",padx=14,pady=14)
-        tk.Label(right,text="原始消息流",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",13,"bold")).pack(anchor="w")
-        self.log=tk.Text(right,bg="#06101b",fg="#9eb8cf",insertbackground="white",height=16,relief="flat",font=("Consolas",10));self.log.pack(fill="both",expand=True,pady=(8,0))
+        self.control_bar=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);self.control_bar.pack(fill="x",pady=16)
+        tk.Button(self.control_bar,text="查询网关参数",command=self.call,bg="#266fbd",fg="white",relief="flat",padx=12,pady=8).pack(side="left",padx=14,pady=14)
+        self.raw_title=tk.Label(raw_panel,text="原始消息流",fg="#e7f0fb",bg="#06101b",font=("Segoe UI",13,"bold"));self.raw_title.pack(anchor="w",padx=12,pady=(10,4))
+        self.log=tk.Text(raw_panel,bg="#06101b",fg="#9eb8cf",insertbackground="white",height=10,relief="flat",font=("Consolas",10));self.log.pack(fill="both",expand=True,padx=10,pady=(4,10))
         self.refresh()
     def event(self,a,b):self.root.after(0,lambda:self.logline(a,b))
     def logline(self,a,b):self.log.insert("end",time.strftime("%H:%M:%S")+"  "+a+"  "+b+"\n");self.log.see("end");self.status.configure(text="● 已连接" if a=="broker" and "已连接" in b else self.status.cget("text"))
@@ -127,6 +141,7 @@ class App:
         for i,d in enumerate(self.devices):
             gid="g:"+str(i); self.tree.insert("", "end",iid=gid,values=("网关 · "+d.get("name",""),d["sn"],"在线" if d.get("online") else "等待"),open=True)
             for dev_id,dev in sorted(d.get("attached",{}).items()):
+                if str(dev_id)==str(d.get("sn")): continue
                 self.tree.insert(gid,"end",iid=f"d:{i}:{dev_id}",values=("  └ 设备 "+str(dev_id),"dev_id="+str(dev_id),str(len(dev.get("points",{})))+" 点"))
     def select(self,e=None):
         s=self.tree.selection()
@@ -134,10 +149,17 @@ class App:
         ident=s[0].split(":"); self.selected=int(ident[1]); d=self.devices[self.selected]; self.selected_dev=ident[2] if ident[0]=="d" else None
         if self.selected_dev is None:
             self.title.configure(text="网关 · "+d.get("name","设备"));self.meta.configure(text=d["sn"]+"  ·  网关自身参数")
+            self.info.pack(fill="x",before=self.points_title)
+            self.gateway_editor.pack(fill="x",before=self.points_title,pady=(8,0))
+            self.points_title.pack_forget();self.points_area.pack_forget();self.control_bar.pack_forget()
             for k,v in self.fields.items():v.configure(text=str(d.get(k,"—")))
+            for tag,ent in self.gateway_entries.items():ent.delete(0,"end");ent.insert(0,str(d.get(tag,"")))
         else:
             dev=d.get("attached",{}).get(self.selected_dev,{})
             self.title.configure(text="挂载设备 · dev_id "+self.selected_dev);self.meta.configure(text=d["sn"]+"  ·  点位数量 "+str(len(dev.get("points",{}))))
+            self.info.pack_forget()
+            self.gateway_editor.pack_forget()
+            self.points_title.pack(anchor="w",pady=(16,6));self.points_area.pack(fill="x");self.control_bar.pack(fill="x",pady=16)
             for k,v in self.fields.items():v.configure(text=str(dev.get("points",{}).get(k,"—")))
             self.render_points(dev.get("points",{}),self.selected_dev,d["sn"])
         if self.selected_dev is None:self.render_points({},None,d["sn"])
@@ -158,7 +180,14 @@ class App:
                 ent=tk.Entry(card,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=14);ent.pack(side="left",padx=6);ent.insert(0,str(item.get("v","")))
                 tk.Button(card,text="写入",command=lambda t=tag,e=ent:self.write_point(sn,dev_id,t,e.get()),bg="#266fbd",fg="white",relief="flat",padx=10).pack(side="left",padx=4)
     def write_point(self,sn,dev_id,tag,value):
-        try:self.mqtt.publish(sn,"s",{"t":"set","d":{str(dev_id):{tag:value,"mid":int(time.time())%10000}}});self.event("/s/"+sn,"dev_id="+str(dev_id)+" "+tag+"="+value)
+        value=self.normalize_value(value)
+        try:self.mqtt.publish(sn,"s",{"t":"set","d":{str(dev_id):{tag:value,"mid":int(time.time())%10000}}})
+        except Exception as e:messagebox.showerror("写入失败",str(e))
+    def write_gateway(self):
+        if not self.devices:return
+        d=self.devices[self.selected]; values={k:self.normalize_value(e.get()) for k,e in self.gateway_entries.items() if e.get()!=""}
+        values["mid"]=int(time.time())%10000
+        try:self.mqtt.publish(d["sn"],"s2",{"t":"set","d":{d["sn"]:values}})
         except Exception as e:messagebox.showerror("写入失败",str(e))
     def message(self,topic,obj,raw):
         sn=topic.strip("/").split("/")[1];d=next((x for x in self.devices if x["sn"]==sn),None)
@@ -173,12 +202,14 @@ class App:
             body=data.get(sn,{})
             for tag,item in body.items():
                 if isinstance(item,dict) and "v" in item:d[tag]=item["v"]
-        self.save();self.event(topic,raw[:260]);self.root.after(0,self.refresh_live_view)
+        self.save();self.event(topic,raw);self.root.after(0,self.refresh_live_view)
     def refresh_live_view(self):
         """消息到达后更新当前视图，不重置左侧选中项。"""
         current=self.selected_dev
         self.refresh()
-        if current is not None and self.selected < len(self.devices):
+        if self.selected < len(self.devices) and current is None:
+            self.tree.selection_set("g:"+str(self.selected));self.select()
+        elif current is not None and self.selected < len(self.devices):
             d=self.devices[self.selected]; dev=d.get("attached",{}).get(str(current),{})
             self.selected_dev=str(current)
             self.tree.selection_set("d:"+str(self.selected)+":"+str(current))
@@ -194,9 +225,9 @@ class App:
         tk.Button(w,text="保存",command=ok,bg="#266fbd",fg="white",relief="flat",padx=20,pady=7).pack(pady=18)
     def call(self):
         if not self.devices:return
-        d=self.devices[self.selected];self.mqtt.publish(d["sn"],"s2",{"t":"call","d":{d["sn"]:{"ts":[],"mid":int(time.time())%10000}}});self.event("/s2/"+d["sn"],"call sent")
+        d=self.devices[self.selected];self.mqtt.publish(d["sn"],"s2",{"t":"call","d":{d["sn"]:{"ts":[],"mid":int(time.time())%10000}}})
     def setdo(self,tag,val):
         if not self.devices:return
-        d=self.devices[self.selected];dev_id=self.selected_dev or "240";self.mqtt.publish(d["sn"],"s",{"t":"set","d":{dev_id:{tag:val,"mid":int(time.time())%10000}}});self.event("/s/"+d["sn"],"dev_id="+dev_id+" "+tag+"="+val)
+        d=self.devices[self.selected];dev_id=self.selected_dev or "240";val=self.normalize_value(val);self.mqtt.publish(d["sn"],"s",{"t":"set","d":{dev_id:{tag:val,"mid":int(time.time())%10000}}})
 root=tk.Tk();App(root);root.mainloop()
 
