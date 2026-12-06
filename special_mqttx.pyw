@@ -1,4 +1,4 @@
-import json, os, queue, socket, struct, threading, time, tkinter as tk
+import json, os, queue, re, socket, struct, threading, time, tkinter as tk
 from tkinter import ttk, messagebox
 
 BROKER="broker.emqx.io"; PORT=1883
@@ -84,19 +84,44 @@ class MQTT:
 class App:
     def __init__(self,root):
         self.root=root; root.title("MQTTX Control Room"); root.geometry("1180x760"); root.minsize(980,650)
-        self.devices=self.load(); self.selected=0; self.selected_dev=None; self.vars={}
+        self.devices=self.load(); self.selected=0; self.selected_dev=None; self.vars={}; self.point_tables=self.load_point_tables()
         self.style=ttk.Style(); self.style.theme_use("clam"); self.style.configure("Treeview",rowheight=34,background="#102238",foreground="#e9f2fb",fieldbackground="#102238"); self.style.configure("TButton",padding=8)
         self.build(); self.mqtt=MQTT(self); self.mqtt.start()
+        self.root.after(5000,self.check_online)
     def load(self):
         try:
             data=json.load(open(CFG,encoding="utf-8"))
             # sys_need_reboot 是设备运行态，不能用上次运行的缓存决定本次启动画面。
             for d in data:
+                d["online"]=False;d.pop("last_seen",None)
                 d["sys_need_reboot"]="0"
                 d["sys_last_error"]=""
+                for attached in d.get("attached",{}).values():attached["points"]={}
             return data
         except:return []
     def save(self):json.dump(self.devices,open(CFG,"w",encoding="utf-8"),ensure_ascii=False,indent=2)
+    def load_point_tables(self):
+        path=os.path.join(BASE,"extra","Air780_EPM_EHV","data","point_table.lua")
+        tables={}
+        try:text=open(path,encoding="utf-8").read()
+        except:return tables
+        blocks=re.split(r"EPM_TABLES\[(\d+)\]\s*=\s*\{",text)
+        for i in range(1,len(blocks),2):
+            table_id=int(blocks[i]); block=blocks[i+1].split("EPM_TABLES[",1)[0].split("TABLES.EHV",1)[0]
+            tags=[]
+            for entry in re.finditer(r"\{\s*num\s*=\s*\d+\s*,\s*tag\s*=\s*([\"'])(.*?)\1.*?rw\s*=\s*([\"'])(r|rw)\3",block,re.S):
+                tags.append((entry.group(2),entry.group(4)))
+            if tags:tables[table_id]=tags
+        return tables
+    def check_online(self):
+        now=time.time(); changed=False
+        for d in self.devices:
+            interval=float(d.get("upload_interval_min") or 5)
+            timeout=max(90,interval*120+30)
+            if d.get("online") and d.get("last_seen") and now-d["last_seen"]>timeout:
+                d["online"]=False;changed=True
+        if changed:self.refresh()
+        self.root.after(5000,self.check_online)
     def normalize_value(self,value):
         if isinstance(value,bool):return "1" if value else "0"
         text=str(value).strip().lower()
@@ -120,13 +145,13 @@ class App:
         self.meta=tk.Label(right,text="",fg="#89a0b8",bg="#07111f");self.meta.pack(anchor="w",pady=(4,16))
         self.info=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1)
         self.fields={}
-        for i,(label,key) in enumerate([("型号","model"),("固件","fw"),("IP","ip"),("CSQ","csq"),("IMEI","imei"),("运行秒数","uptime_s"),("当前上报间隔","upload_interval_min"),("当前变化检测","change_check_sec"),("当前定时上报","report_real_enable"),("当前变化上报","report_change_enable"),("当前写穿透","write_through_en"),("当前点表编号","point_table_id"),("需要重启","sys_need_reboot"),("最近一次错误","sys_last_error")]):
+        for i,(label,key) in enumerate([("型号","model"),("固件","fw"),("IP","ip"),("CSQ","csq"),("IMEI","imei"),("运行秒数","uptime_s"),("当前上报间隔","upload_interval_min"),("当前变化检测","change_check_sec"),("当前定时上报","report_real_enable"),("当前变化上报","report_change_enable"),("当前写穿透","write_through_en"),("当前点表编号","point_table_id"),("U1波特率","u1_baudrate"),("U1数据位","u1_databits"),("U1停止位","u1_stopbits"),("U1校验","u1_parity"),("U2波特率","u2_baudrate"),("U2数据位","u2_databits"),("U2停止位","u2_stopbits"),("U2校验","u2_parity"),("需要重启","sys_need_reboot"),("最近一次错误","sys_last_error")]):
             box=tk.Frame(self.info,bg="#0d1b2d");box.grid(row=i//3,column=i%3,sticky="ew",padx=14,pady=12);self.info.grid_columnconfigure(i%3,weight=1);tk.Label(box,text=label,fg="#89a0b8",bg="#0d1b2d").pack(anchor="w");v=tk.Label(box,text="—",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",12,"bold"));v.pack(anchor="w");self.fields[key]=v
         self.gateway_editor=tk.Frame(right,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1)
         self.gateway_entries={}
-        for i,(tag,label) in enumerate([("upload_interval_min","上报间隔"),("change_check_sec","变化检测"),("report_real_enable","定时上报"),("report_change_enable","变化上报"),("write_through_en","写穿透"),("point_table_id","点表编号")]):
-            box=tk.Frame(self.gateway_editor,bg="#10243a");box.grid(row=0,column=i,sticky="ew",padx=8,pady=10);self.gateway_editor.grid_columnconfigure(i,weight=1);tk.Label(box,text=label,fg="#89a0b8",bg="#10243a").pack(anchor="w");ent=tk.Entry(box,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=12);ent.pack(anchor="w",pady=4);self.gateway_entries[tag]=ent
-        tk.Button(self.gateway_editor,text="写入网关参数",command=self.write_gateway,bg="#266fbd",fg="white",relief="flat",padx=10).grid(row=0,column=6,padx=10,pady=10)
+        for i,(tag,label) in enumerate([("upload_interval_min","上报间隔"),("change_check_sec","变化检测"),("report_real_enable","定时上报"),("report_change_enable","变化上报"),("write_through_en","写穿透"),("point_table_id","点表编号"),("u1_baudrate","U1波特率"),("u1_databits","U1数据位"),("u1_stopbits","U1停止位"),("u1_parity","U1校验"),("u2_baudrate","U2波特率"),("u2_databits","U2数据位"),("u2_stopbits","U2停止位"),("u2_parity","U2校验")]):
+            box=tk.Frame(self.gateway_editor,bg="#10243a");box.grid(row=i//7,column=i%7,sticky="ew",padx=8,pady=10);self.gateway_editor.grid_columnconfigure(i%7,weight=1);tk.Label(box,text=label,fg="#89a0b8",bg="#10243a").pack(anchor="w");ent=tk.Entry(box,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=12);ent.pack(anchor="w",pady=4);self.gateway_entries[tag]=ent
+        tk.Button(self.gateway_editor,text="写入网关参数",command=self.write_gateway,bg="#266fbd",fg="white",relief="flat",padx=10).grid(row=2,column=0,padx=8,pady=8,sticky="w")
         self.gateway_actions=tk.Frame(right,bg="#07111f")
         tk.Button(self.gateway_actions,text="远程重启",command=lambda:self.gateway_action("reboot"),bg="#8b5a24",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
         tk.Button(self.gateway_actions,text="恢复出厂设置",command=lambda:self.gateway_action("factoryReset"),bg="#803b4b",fg="white",relief="flat",padx=12,pady=7).pack(side="left")
@@ -152,9 +177,11 @@ class App:
         for x in self.tree.get_children():self.tree.delete(x)
         for i,d in enumerate(self.devices):
             gid="g:"+str(i); self.tree.insert("", "end",iid=gid,values=("网关 · "+d.get("name",""),d["sn"],"在线" if d.get("online") else "等待"),open=True)
+            if not d.get("online"): continue
             for dev_id,dev in sorted(d.get("attached",{}).items()):
                 if str(dev_id)==str(d.get("sn")): continue
-                self.tree.insert(gid,"end",iid=f"d:{i}:{dev_id}",values=("  └ 设备 "+str(dev_id),"dev_id="+str(dev_id),str(len(dev.get("points",{})))+" 点"))
+                table_id=int(d.get("point_table_id") or 1); point_count=len(self.point_tables.get(table_id,[]))
+                self.tree.insert(gid,"end",iid=f"d:{i}:{dev_id}",values=("  └ 设备 "+str(dev_id),"dev_id="+str(dev_id),str(point_count)+" 点"))
     def select(self,e=None):
         s=self.tree.selection()
         if not s:return
@@ -188,7 +215,8 @@ class App:
         if dev_id is None:
             tk.Label(self.points_frame,text="选择左侧的挂载设备查看点位卡片",fg="#89a0b8",bg="#07111f").pack(anchor="w")
             return
-        order=[("something1","rw"),("coilDemo","rw"),("multiInputReg","r"),("multiHoldingReg","rw"),("deviceSn","r"),("something2","rw"),("something3","rw"),("coilDemo2","rw"),("coilDemo3","rw"),("discreteInputA","r"),("discreteInputB","r"),("discreteInputC","r"),("discreteInputD","r"),("测试机组状态","r")]
+        table_id=int(self.devices[self.selected].get("point_table_id") or 1) if self.selected<len(self.devices) else 1
+        order=list(self.point_tables.get(table_id,[]))
         for tag,rw in order:
             item=points.get(tag,{}) if isinstance(points.get(tag,{}),dict) else {"v":points.get(tag,"—")}
             card=tk.Frame(self.points_frame,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1);card.pack(fill="x",pady=4)
@@ -225,7 +253,7 @@ class App:
     def message(self,topic,obj,raw):
         sn=topic.strip("/").split("/")[1];d=next((x for x in self.devices if x["sn"]==sn),None)
         if not d:return
-        d["online"]=True;d["last"]="刚刚"; data=obj.get("d",{})
+        d["online"]=True;d["last_seen"]=time.time();d["last"]="刚刚"; data=obj.get("d",{})
         if topic.startswith("/d/"):
             for dev_id,dev_body in data.items():
                 target=d.setdefault("attached",{}).setdefault(str(dev_id),{"points":{}})
@@ -248,8 +276,12 @@ class App:
             elif obj.get("t") in ("callack","change","real"):
                 self.gateway_read_id+=1
                 self.root.after(0,lambda:self.gateway_status.configure(text="网关参数已更新 · "+time.strftime("%H:%M:%S"),fg="#4fe0a2"))
+            old_table=str(d.get("point_table_id", ""))
             for tag,item in body.items():
                 if isinstance(item,dict) and "v" in item:d[tag]=item["v"]
+            new_table=str(d.get("point_table_id", ""))
+            if old_table and new_table and old_table!=new_table:
+                for attached in d.get("attached",{}).values():attached["points"]={}
             self.root.after(0,lambda:self.update_gateway_view(d))
         self.save();self.event(topic,raw);self.root.after(0,self.refresh_live_view)
     def update_gateway_view(self,d):
