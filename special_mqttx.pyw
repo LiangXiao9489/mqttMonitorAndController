@@ -83,7 +83,7 @@ class MQTT:
 
 class App:
     def __init__(self,root):
-        self.root=root; root.title("MQTTX Control Room"); root.geometry("1180x760"); root.minsize(980,650)
+        self.root=root; root.title("MQTTX Control Room"); root.geometry("1600x1100"); root.minsize(980,650)
         self.devices=self.load(); self.selected=0; self.selected_dev=None; self.vars={}; self.point_tables=self.load_point_tables()
         self.style=ttk.Style(); self.style.theme_use("clam"); self.style.configure("Treeview",rowheight=34,background="#102238",foreground="#e9f2fb",fieldbackground="#102238"); self.style.configure("TButton",padding=8)
         self.build(); self.mqtt=MQTT(self); self.mqtt.start()
@@ -138,15 +138,17 @@ class App:
         tk.Label(left,text="设备列表",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",14,"bold")).pack(anchor="w",padx=16,pady=14)
         self.tree=ttk.Treeview(left,columns=("name","sn","state"),show="headings",height=18);self.tree.heading("name",text="名称");self.tree.heading("sn",text="SN");self.tree.heading("state",text="状态");self.tree.column("name",width=140);self.tree.column("sn",width=145);self.tree.column("state",width=60);self.tree.pack(padx=10);self.tree.bind("<<TreeviewSelect>>",self.select)
         tk.Button(left,text="＋ 添加设备",command=self.add,bg="#266fbd",fg="white",relief="flat",padx=16,pady=8).pack(fill="x",padx=16,pady=16)
-        split=ttk.PanedWindow(body,orient="horizontal");split.pack(side="left",fill="both",expand=True)
-        right=tk.Frame(split,bg="#07111f");raw_panel=tk.Frame(split,bg="#06101b",width=390)
-        split.add(right,weight=4);split.add(raw_panel,weight=2)
+        self.split=ttk.PanedWindow(body,orient="horizontal");self.split.pack(side="left",fill="both",expand=True)
+        right=tk.Frame(self.split,bg="#07111f");raw_panel=tk.Frame(self.split,bg="#06101b",width=260)
+        self.split.add(right,weight=4);self.split.add(raw_panel,weight=1)
+        self.split.bind("<Configure>",self.resize_raw_panel)
+        self.root.after(200,self.resize_raw_panel)
         self.title=tk.Label(right,text="请选择设备",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",18,"bold"));self.title.pack(anchor="w")
         self.meta=tk.Label(right,text="",fg="#89a0b8",bg="#07111f");self.meta.pack(anchor="w",pady=(4,16))
         self.info=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1)
         self.fields={}
         for i,(label,key) in enumerate([("型号","model"),("固件","fw"),("IP","ip"),("CSQ","csq"),("IMEI","imei"),("运行秒数","uptime_s"),("当前上报间隔","upload_interval_min"),("当前变化检测","change_check_sec"),("当前定时上报","report_real_enable"),("当前变化上报","report_change_enable"),("当前写穿透","write_through_en"),("当前点表编号","point_table_id"),("U1波特率","u1_baudrate"),("U1数据位","u1_databits"),("U1停止位","u1_stopbits"),("U1校验","u1_parity"),("U2波特率","u2_baudrate"),("U2数据位","u2_databits"),("U2停止位","u2_stopbits"),("U2校验","u2_parity"),("需要重启","sys_need_reboot"),("最近一次错误","sys_last_error")]):
-            box=tk.Frame(self.info,bg="#0d1b2d");box.grid(row=i//3,column=i%3,sticky="ew",padx=14,pady=12);self.info.grid_columnconfigure(i%3,weight=1);tk.Label(box,text=label,fg="#89a0b8",bg="#0d1b2d").pack(anchor="w");v=tk.Label(box,text="—",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",12,"bold"));v.pack(anchor="w");self.fields[key]=v
+            box=tk.Frame(self.info,bg="#0d1b2d");box.grid(row=i//4,column=i%4,sticky="ew",padx=14,pady=12);self.info.grid_columnconfigure(i%4,weight=1);tk.Label(box,text=label,fg="#89a0b8",bg="#0d1b2d").pack(anchor="w");v=tk.Label(box,text="—",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",12,"bold"));v.pack(anchor="w");self.fields[key]=v
         self.gateway_editor=tk.Frame(right,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1)
         self.gateway_entries={}
         for i,(tag,label) in enumerate([("upload_interval_min","上报间隔"),("change_check_sec","变化检测"),("report_real_enable","定时上报"),("report_change_enable","变化上报"),("write_through_en","写穿透"),("point_table_id","点表编号"),("u1_baudrate","U1波特率"),("u1_databits","U1数据位"),("u1_stopbits","U1停止位"),("u1_parity","U1校验"),("u2_baudrate","U2波特率"),("u2_databits","U2数据位"),("u2_stopbits","U2停止位"),("u2_parity","U2校验")]):
@@ -171,6 +173,16 @@ class App:
         self.raw_title=tk.Label(raw_panel,text="原始消息流",fg="#e7f0fb",bg="#06101b",font=("Segoe UI",13,"bold"));self.raw_title.pack(anchor="w",padx=12,pady=(10,4))
         self.log=tk.Text(raw_panel,bg="#06101b",fg="#9eb8cf",insertbackground="white",height=10,relief="flat",font=("Consolas",10));self.log.pack(fill="both",expand=True,padx=10,pady=(4,10))
         self.refresh()
+    def resize_raw_panel(self,event=None):
+        width=self.split.winfo_width()
+        if width>300:
+            self.root.after_idle(self.set_raw_sash)
+    def set_raw_sash(self):
+        try:
+            width=self.split.winfo_width()
+            self.split.sashpos(0,max(300,width-260))
+        except tk.TclError:
+            pass
     def event(self,a,b):self.root.after(0,lambda:self.logline(a,b))
     def logline(self,a,b):self.log.insert("end",time.strftime("%H:%M:%S")+"  "+a+"  "+b+"\n");self.log.see("end");self.status.configure(text="● 已连接" if a=="broker" and "已连接" in b else self.status.cget("text"))
     def refresh(self):
