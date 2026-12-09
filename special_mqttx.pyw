@@ -2,7 +2,7 @@ import json, os, queue, re, socket, struct, threading, time, tkinter as tk
 from tkinter import ttk, messagebox
 
 BROKER="broker.emqx.io"; PORT=1883
-BASE=os.path.dirname(os.path.abspath(__file__)); CFG=os.path.join(BASE,"devices.json")
+BASE=os.path.dirname(os.path.abspath(__file__)); CFG=os.path.join(BASE,"devices.json"); OTA_CFG=os.path.join(BASE,"ota_profile.json")
 
 def enc(n):
     b=b""
@@ -84,7 +84,7 @@ class MQTT:
 class App:
     def __init__(self,root):
         self.root=root; root.title("MQTTX Control Room"); root.geometry("1600x1100"); root.minsize(980,650)
-        self.devices=self.load(); self.selected=0; self.selected_dev=None; self.suppress_auto_read=False; self.vars={}; self.point_tables=self.load_point_tables()
+        self.devices=self.load(); self.ota_profile=self.load_ota_profile(); self.selected=0; self.selected_dev=None; self.suppress_auto_read=False; self.vars={}; self.point_tables=self.load_point_tables()
         self.style=ttk.Style(); self.style.theme_use("clam"); self.style.configure("Treeview",rowheight=34,background="#102238",foreground="#e9f2fb",fieldbackground="#102238"); self.style.configure("TButton",padding=8)
         self.build(); self.mqtt=MQTT(self); self.mqtt.start()
         self.root.after(5000,self.check_online)
@@ -100,6 +100,14 @@ class App:
             return data
         except:return []
     def save(self):json.dump(self.devices,open(CFG,"w",encoding="utf-8"),ensure_ascii=False,indent=2)
+    def load_ota_profile(self):
+        try:
+            data=json.load(open(OTA_CFG,encoding="utf-8"))
+            return {k:str(data.get(k,"")) for k in ("url","size","crc")}
+        except:return {"url":"","size":"","crc":""}
+    def save_ota_profile(self,values):
+        self.ota_profile={k:str(values.get(k,"")) for k in ("url","size","crc")}
+        json.dump(self.ota_profile,open(OTA_CFG,"w",encoding="utf-8"),ensure_ascii=False,indent=2)
     def load_point_tables(self):
         path=os.path.join(BASE,"extra","Air780_EPM_EHV","data","point_table.lua")
         tables={}
@@ -143,7 +151,7 @@ class App:
         self.root.configure(bg="#07111f"); top=tk.Frame(self.root,bg="#07111f"); top.pack(fill="x",padx=24,pady=20)
         tk.Label(top,text="MQTTX CONTROL ROOM",fg="#54d6ff",bg="#07111f",font=("Segoe UI",11,"bold")).pack(anchor="w")
         tk.Label(top,text="实时设备监控",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",25,"bold")).pack(anchor="w")
-        self.status=tk.Label(top,text="● 正在连接",fg="#ffc857",bg="#07111f",font=("Segoe UI",11));self.status.pack(anchor="e")
+        self.status=tk.Label(top,text="● 正在连接 MQTT 服务器",fg="#ffc857",bg="#07111f",font=("Segoe UI",11));self.status.pack(anchor="e")
         body=tk.Frame(self.root,bg="#07111f");body.pack(fill="both",expand=True,padx=24,pady=(0,24))
         left=tk.Frame(body,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);left.pack(side="left",fill="y",padx=(0,16))
         tk.Label(left,text="设备列表",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",14,"bold")).pack(anchor="w",padx=16,pady=14)
@@ -159,12 +167,19 @@ class App:
         self.root.after(200,self.resize_raw_panel)
         self.title=tk.Label(right,text="请选择设备",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",18,"bold"));self.title.pack(anchor="w")
         self.meta=tk.Label(right,text="",fg="#89a0b8",bg="#07111f");self.meta.pack(anchor="w",pady=(4,16))
-        self.config_button=tk.Button(right,text="配置参数",command=self.open_gateway_config,bg="#266fbd",fg="white",relief="flat",padx=12,pady=7)
-        self.config_button.pack(anchor="e",pady=(0,8))
+        self.gateway_toolbar=tk.Frame(right,bg="#07111f")
+        self.config_button=tk.Button(self.gateway_toolbar,text="配置参数",command=self.open_gateway_config,bg="#266fbd",fg="white",relief="flat",padx=12,pady=7)
+        tk.Button(self.gateway_toolbar,text="查询网关参数",command=self.call,bg="#266fbd",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(0,8))
+        tk.Button(self.gateway_toolbar,text="刷新设备信息",command=self.refresh_devices,bg="#38536b",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(0,8))
+        tk.Button(self.gateway_toolbar,text="远程重启",command=lambda:self.gateway_action("reboot"),bg="#8b5a24",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(0,8))
+        tk.Button(self.gateway_toolbar,text="恢复出厂设置",command=lambda:self.gateway_action("factoryReset"),bg="#803b4b",fg="white",relief="flat",padx=10,pady=7).pack(side="left")
+        tk.Button(self.gateway_toolbar,text="OTA升级",command=self.open_ota,bg="#8a4fb3",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(8,0))
+        self.config_button.pack(side="right",padx=(8,18))
+        self.gateway_toolbar.pack(fill="x",pady=(0,8))
         self.info=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1)
         self.fields={}
         current_groups=[
-            ("基本信息",[("型号","model"),("固件","fw"),("IP","ip"),("CSQ","csq"),("IMEI","imei"),("运行秒数","uptime_s")]),
+            ("基本信息",[("ICCID","iccid"),("固件","fw"),("IP","ip"),("CSQ","csq"),("IMEI","imei"),("运行秒数","uptime_s")]),
             ("U1 下行参数",[("波特率","u1_baudrate"),("数据位","u1_databits"),("停止位","u1_stopbits"),("校验","u1_parity")]),
             ("U2 上行参数",[("波特率","u2_baudrate"),("数据位","u2_databits"),("停止位","u2_stopbits"),("校验","u2_parity")]),
             ("协议转换 / 站点配置",[("当前点表编号","point_table_id"),("网关对上位机地址","up_slave_addr"),("从机号","meter_index")]),
@@ -199,6 +214,7 @@ class App:
         tk.Button(self.gateway_actions,text="恢复出厂设置",command=lambda:self.gateway_action("factoryReset"),bg="#803b4b",fg="white",relief="flat",padx=12,pady=7).pack(side="left")
         self.gateway_status=tk.Label(right,text="尚未读取网关参数",fg="#89a0b8",bg="#07111f",font=("Segoe UI",9));self.gateway_status.pack(anchor="w",pady=(4,0))
         self.gateway_read_id=0;self.pending_writes={}
+        self.ota_window=None;self.ota_entries={};self.ota_mid=None;self.ota_download_ok=False;self.ota_verify_ok=False
         self.points_title=tk.Label(right,text="设备点位仪表盘",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",13,"bold"));self.points_title.pack(anchor="w",pady=(16,6))
         self.points_area=tk.Frame(right,bg="#07111f");self.points_area.pack(fill="x")
         self.points_canvas=tk.Canvas(self.points_area,bg="#07111f",highlightthickness=0,height=500)
@@ -208,9 +224,11 @@ class App:
         self.points_frame.bind("<Configure>",lambda e:self.points_canvas.configure(scrollregion=self.points_canvas.bbox("all")))
         self.points_canvas.bind("<Configure>",lambda e:self.points_canvas.itemconfigure(self.points_window,width=e.width))
         self.points_canvas.bind_all("<MouseWheel>",lambda e:self.points_canvas.yview_scroll(int(-e.delta/120),"units"))
+        self.points_title.pack_forget();self.points_area.pack_forget()
         self.control_bar=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);self.control_bar.pack(fill="x",pady=16)
         self.query_button=tk.Button(self.control_bar,text="查询网关参数",command=self.call,bg="#266fbd",fg="white",relief="flat",padx=12,pady=8);self.query_button.pack(side="left",padx=14,pady=14)
         self.refresh_devices_button=tk.Button(self.control_bar,text="刷新设备信息",command=self.refresh_devices,bg="#38536b",fg="white",relief="flat",padx=12,pady=8);self.refresh_devices_button.pack(side="left",padx=(0,14),pady=14)
+        self.control_bar.pack_forget()
         raw_header=tk.Frame(raw_panel,bg="#06101b");raw_header.pack(fill="x",padx=12,pady=(10,4))
         self.raw_title=tk.Label(raw_header,text="原始消息流",fg="#e7f0fb",bg="#06101b",font=("Segoe UI",13,"bold"));self.raw_title.pack(side="left")
         tk.Button(raw_header,text="清屏",command=self.clear_log,bg="#26384b",fg="#e7f0fb",relief="flat",padx=8,pady=3).pack(side="right")
@@ -230,7 +248,10 @@ class App:
     def event(self,a,b):self.root.after(0,lambda:self.logline(a,b))
     def logline(self,a,b):
         if self.log_has_entries:self.log.insert("end","\n"+"─"*max(20,int(self.log.winfo_width()/8))+"\n")
-        self.log.insert("end",time.strftime("%H:%M:%S")+"  "+a+"  "+b+"\n");self.log_has_entries=True;self.log.see("end");self.status.configure(text="● 已连接" if a=="broker" and "已连接" in b else self.status.cget("text"))
+        self.log.insert("end",time.strftime("%H:%M:%S")+"  "+a+"  "+b+"\n");self.log_has_entries=True;self.log.see("end")
+        if a=="broker":
+            if "已连接" in b:self.status.configure(text="● 已连接 MQTT 服务器",fg="#4fe0a2")
+            elif "连接失败" in b:self.status.configure(text="● 正在连接 MQTT 服务器",fg="#ffc857")
     def clear_log(self):
         self.log.delete("1.0","end");self.log_has_entries=False
     def refresh(self):
@@ -249,8 +270,9 @@ class App:
         ident=s[0].split(":"); self.selected=int(ident[1]); d=self.devices[self.selected]; self.selected_dev=ident[2] if ident[0]=="d" else None
         if self.selected_dev is None:
             self.title.configure(text="网关 · "+d.get("name","设备"));self.meta.configure(text=d["sn"]+"  ·  网关自身参数")
-            self.info.pack(fill="x",before=self.points_title)
-            self.config_button.pack(anchor="e",pady=(0,8))
+            self.config_button.pack(side="right",padx=(8,18))
+            self.info.pack(fill="x",before=self.gateway_toolbar)
+            self.gateway_toolbar.pack(fill="x",pady=(0,8))
             self.gateway_editor.pack_forget();self.gateway_actions.pack_forget();self.control_bar.pack_forget()
             self.points_title.pack_forget();self.points_area.pack_forget();self.control_bar.pack_forget()
             if d.get("online"):
@@ -262,8 +284,6 @@ class App:
             last_error=str(d.get("sys_last_error","") or "")
             self.fields["sys_last_error"].configure(fg="#ff6b7a" if last_error else "#4fe0a2",text=("最近一次错误："+last_error) if last_error else "无错误")
             for tag,ent in self.gateway_entries.items():ent.delete(0,"end");ent.insert(0,str(d.get(tag,"")) if d.get("online") else "")
-            if not self.suppress_auto_read and d.get("online"):
-                self.root.after(80,self.call)
         else:
             dev=d.get("attached",{}).get(self.selected_dev,{})
             self.title.configure(text="挂载设备 · dev_id "+self.selected_dev);self.meta.configure(text=d["sn"]+"  ·  点位数量 "+str(len(dev.get("points",{}))))
@@ -271,6 +291,7 @@ class App:
             self.gateway_editor.pack_forget()
             self.gateway_actions.pack_forget()
             self.config_button.pack_forget()
+            self.gateway_toolbar.pack_forget()
             self.query_button.configure(text="读取设备全量",command=self.call_device)
             self.points_title.pack(anchor="w",pady=(16,6));self.points_area.pack(fill="x");self.control_bar.pack(fill="x",pady=16)
             for k,v in self.fields.items():v.configure(text=str(dev.get("points",{}).get(k,"—")))
@@ -313,7 +334,12 @@ class App:
         entries=getattr(self,"config_entries",None) or self.gateway_entries
         d=self.devices[self.selected]; values={k:self.normalize_value(e.get()) for k,e in entries.items() if e.get()!=""}
         mid=int(time.time()*1000)%100000000;values["mid"]=mid;self.pending_writes[str(mid)]=( "gateway","网关参数");self.root.after(10000,lambda:self.write_timeout(mid,"网关参数"))
-        try:self.mqtt.publish(d["sn"],"s2",{"t":"set","d":{d["sn"]:values}})
+        try:
+            self.mqtt.publish(d["sn"],"s2",{"t":"set","d":{d["sn"]:values}})
+            if getattr(self,"config_window",None) is not None and self.config_window.winfo_exists():
+                self.config_entries=None
+                self.config_window.destroy()
+                self.config_window=None
         except Exception as e:messagebox.showerror("写入失败",str(e))
     def open_gateway_config(self):
         if not self.devices or self.selected_dev is not None:return
@@ -335,11 +361,8 @@ class App:
                 tk.Label(box,text=label,fg="#89a0b8",bg="#0d1b2d").pack(anchor="w")
                 ent=tk.Entry(box,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=14);ent.pack(fill="x",pady=4);ent.insert(0,str(d.get(tag,"")));self.config_entries[tag]=ent
         buttons=tk.Frame(win,bg="#07111f");buttons.pack(fill="x",padx=18,pady=14)
-        tk.Button(buttons,text="查询网关参数",command=self.call,bg="#266fbd",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(0,8))
-        tk.Button(buttons,text="刷新设备信息",command=self.refresh_devices,bg="#38536b",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(0,8))
-        tk.Button(buttons,text="写入网关参数",command=self.write_gateway,bg="#266fbd",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(0,8))
-        tk.Button(buttons,text="远程重启",command=lambda:self.gateway_action("reboot"),bg="#8b5a24",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(0,8))
-        tk.Button(buttons,text="恢复出厂设置",command=lambda:self.gateway_action("factoryReset"),bg="#803b4b",fg="white",relief="flat",padx=10,pady=7).pack(side="left")
+        tk.Button(buttons,text="写入网关参数",command=self.write_gateway,bg="#266fbd",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
+        tk.Button(buttons,text="取消",command=lambda:(setattr(self,"config_entries",None),win.destroy()),bg="#38536b",fg="white",relief="flat",padx=12,pady=7).pack(side="left")
     def gateway_action(self,action):
         if not self.devices:return
         title="远程重启" if action=="reboot" else "恢复出厂设置"
@@ -347,6 +370,54 @@ class App:
         d=self.devices[self.selected];mid=int(time.time()*1000)%100000000
         try:self.mqtt.publish(d["sn"],"s2",{"t":"set","d":{d["sn"]:{"sys_action":action,"mid":mid}}})
         except Exception as e:messagebox.showerror("操作失败",str(e))
+    def open_ota(self):
+        if not self.devices or self.selected_dev is not None:return
+        if self.ota_window is not None and self.ota_window.winfo_exists():self.ota_window.lift();return
+        d=self.devices[self.selected];win=tk.Toplevel(self.root);self.ota_window=win;win.title("OTA升级 · "+d.get("name","设备"));win.geometry("520x330");win.configure(bg="#07111f");win.transient(self.root)
+        win.protocol("WM_DELETE_WINDOW",self.close_ota)
+        tk.Label(win,text="远程 OTA 升级",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",16,"bold")).pack(anchor="w",padx=20,pady=(18,4))
+        tk.Label(win,text="网关 SN："+d["sn"],fg="#89a0b8",bg="#07111f").pack(anchor="w",padx=20,pady=(0,12))
+        form=tk.Frame(win,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);form.pack(fill="x",padx=18,pady=4)
+        self.ota_entries={}
+        for i,(key,label) in enumerate((("url","固件 URL"),("size","文件大小（字节）"),("crc","CRC32"))):
+            tk.Label(form,text=label,fg="#89a0b8",bg="#0d1b2d").grid(row=i,column=0,sticky="w",padx=12,pady=9)
+            ent=tk.Entry(form,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=42);ent.grid(row=i,column=1,sticky="ew",padx=12,pady=9);ent.insert(0,self.ota_profile.get(key,""));self.ota_entries[key]=ent
+        form.grid_columnconfigure(1,weight=1)
+        self.ota_status=tk.Label(win,text="填写参数后点击开始 OTA",fg="#89a0b8",bg="#07111f");self.ota_status.pack(anchor="w",padx=20,pady=(12,8))
+        buttons=tk.Frame(win,bg="#07111f");buttons.pack(fill="x",padx=20,pady=8)
+        tk.Button(buttons,text="开始 OTA",command=self.start_ota,bg="#8a4fb3",fg="white",relief="flat",padx=14,pady=7).pack(side="left",padx=(0,8))
+        tk.Button(buttons,text="取消",command=self.close_ota,bg="#38536b",fg="white",relief="flat",padx=14,pady=7).pack(side="left")
+    def start_ota(self):
+        if not self.devices or not self.ota_window:return
+        values={k:e.get().strip() for k,e in self.ota_entries.items()}
+        if not all(values.values()):return messagebox.showwarning("参数不完整","请填写 URL、文件大小和 CRC32。",parent=self.ota_window)
+        try:int(values["size"])
+        except ValueError:return messagebox.showwarning("参数错误","文件大小必须是整数。",parent=self.ota_window)
+        d=self.devices[self.selected];self.ota_mid=int(time.time()*1000)%100000000;self.ota_download_ok=False;self.ota_verify_ok=False
+        self.save_ota_profile(values)
+        self.ota_status.configure(text="正在 OTA %s 网关，请稍等…"%d["sn"],fg="#ffc857")
+        for w in self.ota_window.winfo_children():
+            if isinstance(w,tk.Frame):
+                for child in w.winfo_children():
+                    if isinstance(child,tk.Button) and child.cget("text")=="开始 OTA":child.configure(state="disabled")
+        values["mid"]=self.ota_mid
+        try:
+            self.mqtt.publish(d["sn"],"s2",{"t":"ota","d":{d["sn"]:values}})
+            self.root.after(10000,lambda mid=self.ota_mid:self.ota_timeout(mid))
+        except Exception as e:self.ota_finish(False,"发送失败："+str(e))
+    def ota_timeout(self,mid):
+        if self.ota_mid==mid and not (self.ota_download_ok and self.ota_verify_ok):self.ota_finish(False,"OTA 超时：10 秒内未收到两阶段成功确认")
+    def ota_finish(self,success,text):
+        if self.ota_window is None or not self.ota_window.winfo_exists():return
+        self.ota_status.configure(text=("OTA 成功："+text) if success else ("OTA 升级失败："+text),fg="#4fe0a2" if success else "#ff6b7a")
+        for w in self.ota_window.winfo_children():
+            if isinstance(w,tk.Frame):
+                for child in w.winfo_children():
+                    if isinstance(child,tk.Button):child.configure(state="disabled")
+        tk.Button(self.ota_window,text="确认",command=self.close_ota,bg="#266fbd",fg="white",relief="flat",padx=18,pady=7).pack(pady=8)
+    def close_ota(self):
+        if self.ota_window is not None and self.ota_window.winfo_exists():self.ota_window.destroy()
+        self.ota_window=None;self.ota_entries={};self.ota_mid=None
     def write_timeout(self,mid,description):
         pending=self.pending_writes.pop(str(mid),None)
         if not pending:return
@@ -367,7 +438,22 @@ class App:
                         self.event("write","设备点位写入成功："+pending[1] if result.get("success")=="all" else "设备点位写入失败："+str(result))
         else:
             body=data.get(sn,{})
-            if obj.get("t")=="setack":
+            if obj.get("t") in ("otaDownloadAck","otaVerifyAck"):
+                reply_mid=body.get("mid") if isinstance(body,dict) else None
+                if self.ota_mid is not None and str(reply_mid)==str(self.ota_mid):
+                    result=body.get("r",{}) if isinstance(body,dict) else {}
+                    failed=result.get("fail") if isinstance(result,dict) else None
+                    if failed:
+                        reason=", ".join(str(x) for x in failed) if isinstance(failed,list) else str(failed)
+                        self.root.after(0,lambda reason=reason:self.ota_finish(False,reason))
+                    elif isinstance(result,dict) and result.get("success")=="all":
+                        if obj.get("t")=="otaDownloadAck":self.ota_download_ok=True
+                        else:self.ota_verify_ok=True
+                        if self.ota_download_ok and self.ota_verify_ok:self.root.after(0,lambda:self.ota_finish(True,"下载确认和校验确认均已收到"))
+                        elif self.ota_window is not None and self.ota_window.winfo_exists():
+                            stage="下载确认已收到，等待校验确认…" if self.ota_download_ok else "校验确认已收到，等待下载确认…"
+                            self.root.after(0,lambda stage=stage:self.ota_status.configure(text=stage,fg="#ffc857"))
+            elif obj.get("t")=="setack":
                 result=body.get("r",{}) if isinstance(body,dict) else {}
                 reply_mid=body.get("mid") if isinstance(body,dict) else None;pending=self.pending_writes.pop(str(reply_mid),None) if reply_mid is not None else None
                 if pending:
