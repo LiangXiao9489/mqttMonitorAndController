@@ -109,8 +109,16 @@ class App:
         for i in range(1,len(blocks),2):
             table_id=int(blocks[i]); block=blocks[i+1].split("EPM_TABLES[",1)[0].split("TABLES.EHV",1)[0]
             tags=[]
-            for entry in re.finditer(r"\{\s*num\s*=\s*\d+\s*,\s*tag\s*=\s*([\"'])(.*?)\1.*?rw\s*=\s*([\"'])(r|rw)\3",block,re.S):
-                tags.append((entry.group(2),entry.group(4)))
+            entries=re.split(r"(?m)^\s{8}\{\s*num\s*=\s*",block)[1:]
+            for entry in entries:
+                tag=re.search(r'tag\s*=\s*"([^"]+)"',entry,re.S)
+                rw=re.search(r'rw\s*=\s*"(r|rw|w)"',entry,re.S)
+                if not tag or not rw:continue
+                tail=entry[entry.find("rw") : entry.find("\n",entry.find("rw"))+1]
+                comment=re.search(r"--\s*(.*)",tail)
+                label=comment.group(1).strip() if comment else tag.group(1)
+                label=label.split("|",1)[0].strip()
+                tags.append((tag.group(1),rw.group(1),label))
             if tags:tables[table_id]=tags
         return tables
     def check_online(self):
@@ -242,14 +250,15 @@ class App:
             return
         table_id=int(self.devices[self.selected].get("point_table_id") or 1) if self.selected<len(self.devices) else 1
         order=list(self.point_tables.get(table_id,[]))
-        for tag,rw in order:
+        for tag,rw,label in order:
             item=points.get(tag,{}) if isinstance(points.get(tag,{}),dict) else {"v":points.get(tag,"—")}
             card=tk.Frame(self.points_frame,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1);card.pack(fill="x",pady=4)
-            tk.Label(card,text=tag,fg="#e7f0fb",bg="#10243a",font=("Segoe UI",10,"bold"),width=22,anchor="w").pack(side="left",padx=(14,8),pady=12)
+            tk.Label(card,text=f"{label}（{tag}）",fg="#e7f0fb",bg="#10243a",font=("Segoe UI",10,"bold"),width=28,anchor="w").pack(side="left",padx=(14,8),pady=12)
             tk.Label(card,text="值",fg="#89a0b8",bg="#10243a").pack(side="left",padx=(8,3));tk.Label(card,text=str(item.get("v","—")),fg="#e7f0fb",bg="#10243a",font=("Segoe UI",13,"bold"),width=16,anchor="w").pack(side="left")
             tk.Label(card,text="q="+str(item.get("q","—")),fg="#54d6ff",bg="#10243a",width=8,anchor="w").pack(side="left");tk.Label(card,text="t="+str(item.get("t","—")),fg="#89a0b8",bg="#10243a",width=18,anchor="w").pack(side="left")
-            tk.Label(card,text="可写" if rw=="rw" else "只读",fg="#4fe0a2" if rw=="rw" else "#89a0b8",bg="#10243a",font=("Segoe UI",9,"bold"),width=8).pack(side="left")
-            if rw=="rw":
+            writable=rw in ("rw","w")
+            tk.Label(card,text="可写" if writable else "只读",fg="#4fe0a2" if writable else "#89a0b8",bg="#10243a",font=("Segoe UI",9,"bold"),width=8).pack(side="left")
+            if writable:
                 ent=tk.Entry(card,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=14);ent.pack(side="left",padx=6);ent.insert(0,str(item.get("v","")))
                 tk.Button(card,text="写入",command=lambda t=tag,e=ent:self.write_point(sn,dev_id,t,e.get()),bg="#266fbd",fg="white",relief="flat",padx=10).pack(side="left",padx=4)
     def write_point(self,sn,dev_id,tag,value):
