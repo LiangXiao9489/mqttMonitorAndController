@@ -84,7 +84,7 @@ class MQTT:
 class App:
     def __init__(self,root):
         self.root=root; root.title("MQTTX Control Room"); root.geometry("1600x1100"); root.minsize(980,650)
-        self.devices=self.load(); self.selected=0; self.selected_dev=None; self.vars={}; self.point_tables=self.load_point_tables()
+        self.devices=self.load(); self.selected=0; self.selected_dev=None; self.suppress_auto_read=False; self.vars={}; self.point_tables=self.load_point_tables()
         self.style=ttk.Style(); self.style.theme_use("clam"); self.style.configure("Treeview",rowheight=34,background="#102238",foreground="#e9f2fb",fieldbackground="#102238"); self.style.configure("TButton",padding=8)
         self.build(); self.mqtt=MQTT(self); self.mqtt.start()
         self.root.after(5000,self.check_online)
@@ -147,8 +147,11 @@ class App:
         body=tk.Frame(self.root,bg="#07111f");body.pack(fill="both",expand=True,padx=24,pady=(0,24))
         left=tk.Frame(body,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);left.pack(side="left",fill="y",padx=(0,16))
         tk.Label(left,text="设备列表",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",14,"bold")).pack(anchor="w",padx=16,pady=14)
-        self.tree=ttk.Treeview(left,columns=("name","sn","state"),show="headings",height=18);self.tree.heading("name",text="名称");self.tree.heading("sn",text="SN");self.tree.heading("state",text="状态");self.tree.column("name",width=140);self.tree.column("sn",width=145);self.tree.column("state",width=60);self.tree.pack(padx=10);self.tree.bind("<<TreeviewSelect>>",self.select)
+        self.tree=ttk.Treeview(left,columns=("name","sn","state"),show="headings",height=18);self.tree.heading("name",text="名称");self.tree.heading("sn",text="SN");self.tree.heading("state",text="状态");self.tree.column("name",width=140);self.tree.column("sn",width=145);self.tree.column("state",width=60);self.tree.pack(padx=10);self.tree.bind("<<TreeviewSelect>>",self.select);self.tree.bind("<ButtonRelease-1>",self.force_tree_click)
         tk.Button(left,text="＋ 添加设备",command=self.add,bg="#266fbd",fg="white",relief="flat",padx=16,pady=8).pack(fill="x",padx=16,pady=16)
+        manage=tk.Frame(left,bg="#0d1b2d");manage.pack(fill="x",padx=16,pady=(0,16))
+        tk.Button(manage,text="修改",command=self.edit_device,bg="#38536b",fg="white",relief="flat",padx=10,pady=6).pack(side="left",expand=True,fill="x",padx=(0,4))
+        tk.Button(manage,text="删除",command=self.delete_device,bg="#713648",fg="white",relief="flat",padx=10,pady=6).pack(side="left",expand=True,fill="x",padx=(4,0))
         self.split=ttk.PanedWindow(body,orient="horizontal");self.split.pack(side="left",fill="both",expand=True)
         right=tk.Frame(self.split,bg="#07111f");raw_panel=tk.Frame(self.split,bg="#06101b",width=260)
         self.split.add(right,weight=4);self.split.add(raw_panel,weight=1)
@@ -158,13 +161,13 @@ class App:
         self.meta=tk.Label(right,text="",fg="#89a0b8",bg="#07111f");self.meta.pack(anchor="w",pady=(4,16))
         self.info=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1)
         self.fields={}
-        for i,(label,key) in enumerate([("型号","model"),("固件","fw"),("IP","ip"),("CSQ","csq"),("IMEI","imei"),("运行秒数","uptime_s"),("当前上报间隔","upload_interval_min"),("当前变化检测","change_check_sec"),("当前定时上报","report_real_enable"),("当前变化上报","report_change_enable"),("当前写穿透","write_through_en"),("当前点表编号","point_table_id"),("U1波特率","u1_baudrate"),("U1数据位","u1_databits"),("U1停止位","u1_stopbits"),("U1校验","u1_parity"),("U2波特率","u2_baudrate"),("U2数据位","u2_databits"),("U2停止位","u2_stopbits"),("U2校验","u2_parity"),("需要重启","sys_need_reboot"),("最近一次错误","sys_last_error")]):
+        for i,(label,key) in enumerate([("型号","model"),("固件","fw"),("IP","ip"),("CSQ","csq"),("IMEI","imei"),("运行秒数","uptime_s"),("当前上报间隔","upload_interval_min"),("当前变化检测","change_check_sec"),("当前定时上报","report_real_enable"),("当前变化上报","report_change_enable"),("当前写穿透","write_through_en"),("当前点表编号","point_table_id"),("网关对上位机地址","up_slave_addr"),("从机号","meter_index"),("U1波特率","u1_baudrate"),("U1数据位","u1_databits"),("U1停止位","u1_stopbits"),("U1校验","u1_parity"),("U2波特率","u2_baudrate"),("U2数据位","u2_databits"),("U2停止位","u2_stopbits"),("U2校验","u2_parity"),("需要重启","sys_need_reboot"),("最近一次错误","sys_last_error")]):
             box=tk.Frame(self.info,bg="#0d1b2d");box.grid(row=i//4,column=i%4,sticky="ew",padx=14,pady=12);self.info.grid_columnconfigure(i%4,weight=1);tk.Label(box,text=label,fg="#89a0b8",bg="#0d1b2d").pack(anchor="w");v=tk.Label(box,text="—",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",12,"bold"));v.pack(anchor="w");self.fields[key]=v
         self.gateway_editor=tk.Frame(right,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1)
         self.gateway_entries={}
-        for i,(tag,label) in enumerate([("upload_interval_min","上报间隔"),("change_check_sec","变化检测"),("report_real_enable","定时上报"),("report_change_enable","变化上报"),("write_through_en","写穿透"),("point_table_id","点表编号"),("u1_baudrate","U1波特率"),("u1_databits","U1数据位"),("u1_stopbits","U1停止位"),("u1_parity","U1校验"),("u2_baudrate","U2波特率"),("u2_databits","U2数据位"),("u2_stopbits","U2停止位"),("u2_parity","U2校验")]):
+        for i,(tag,label) in enumerate([("upload_interval_min","上报间隔"),("change_check_sec","变化检测"),("report_real_enable","定时上报"),("report_change_enable","变化上报"),("write_through_en","写穿透"),("point_table_id","点表编号"),("up_slave_addr","网关对上位机地址"),("meter_index","从机号"),("u1_baudrate","U1波特率"),("u1_databits","U1数据位"),("u1_stopbits","U1停止位"),("u1_parity","U1校验"),("u2_baudrate","U2波特率"),("u2_databits","U2数据位"),("u2_stopbits","U2停止位"),("u2_parity","U2校验")]):
             box=tk.Frame(self.gateway_editor,bg="#10243a");box.grid(row=i//7,column=i%7,sticky="ew",padx=8,pady=10);self.gateway_editor.grid_columnconfigure(i%7,weight=1);tk.Label(box,text=label,fg="#89a0b8",bg="#10243a").pack(anchor="w");ent=tk.Entry(box,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=12);ent.pack(anchor="w",pady=4);self.gateway_entries[tag]=ent
-        tk.Button(self.gateway_editor,text="写入网关参数",command=self.write_gateway,bg="#266fbd",fg="white",relief="flat",padx=10).grid(row=2,column=0,padx=8,pady=8,sticky="w")
+        tk.Button(self.gateway_editor,text="写入网关参数",command=self.write_gateway,bg="#266fbd",fg="white",relief="flat",padx=10).grid(row=3,column=0,padx=8,pady=8,sticky="w")
         self.gateway_actions=tk.Frame(right,bg="#07111f")
         tk.Button(self.gateway_actions,text="远程重启",command=lambda:self.gateway_action("reboot"),bg="#8b5a24",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
         tk.Button(self.gateway_actions,text="恢复出厂设置",command=lambda:self.gateway_action("factoryReset"),bg="#803b4b",fg="white",relief="flat",padx=12,pady=7).pack(side="left")
@@ -181,6 +184,7 @@ class App:
         self.points_canvas.bind_all("<MouseWheel>",lambda e:self.points_canvas.yview_scroll(int(-e.delta/120),"units"))
         self.control_bar=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);self.control_bar.pack(fill="x",pady=16)
         self.query_button=tk.Button(self.control_bar,text="查询网关参数",command=self.call,bg="#266fbd",fg="white",relief="flat",padx=12,pady=8);self.query_button.pack(side="left",padx=14,pady=14)
+        self.refresh_devices_button=tk.Button(self.control_bar,text="刷新设备信息",command=self.refresh_devices,bg="#38536b",fg="white",relief="flat",padx=12,pady=8);self.refresh_devices_button.pack(side="left",padx=(0,14),pady=14)
         raw_header=tk.Frame(raw_panel,bg="#06101b");raw_header.pack(fill="x",padx=12,pady=(10,4))
         self.raw_title=tk.Label(raw_header,text="原始消息流",fg="#e7f0fb",bg="#06101b",font=("Segoe UI",13,"bold"));self.raw_title.pack(side="left")
         tk.Button(raw_header,text="清屏",command=self.clear_log,bg="#26384b",fg="#e7f0fb",relief="flat",padx=8,pady=3).pack(side="right")
@@ -211,7 +215,8 @@ class App:
             for dev_id,dev in sorted(d.get("attached",{}).items()):
                 if str(dev_id)==str(d.get("sn")): continue
                 table_id=int(d.get("point_table_id") or 1); point_count=len(self.point_tables.get(table_id,[]))
-                self.tree.insert(gid,"end",iid=f"d:{i}:{dev_id}",values=("  └ 设备 "+str(dev_id),"dev_id="+str(dev_id),str(point_count)+" 点"))
+                meter_index=str(d.get("meter_index") or dev_id); up_slave=str(d.get("up_slave_addr") or dev_id)
+                self.tree.insert(gid,"end",iid=f"d:{i}:{dev_id}",values=("  └ 设备 "+meter_index,"dev_id="+up_slave,str(point_count)+" 点"))
     def select(self,e=None):
         s=self.tree.selection()
         if not s:return
@@ -232,6 +237,8 @@ class App:
             last_error=str(d.get("sys_last_error","") or "")
             self.fields["sys_last_error"].configure(fg="#ff6b7a" if last_error else "#4fe0a2",text=("最近一次错误："+last_error) if last_error else "无错误")
             for tag,ent in self.gateway_entries.items():ent.delete(0,"end");ent.insert(0,str(d.get(tag,"")) if d.get("online") else "")
+            if not self.suppress_auto_read and d.get("online"):
+                self.root.after(80,self.call)
         else:
             dev=d.get("attached",{}).get(self.selected_dev,{})
             self.title.configure(text="挂载设备 · dev_id "+self.selected_dev);self.meta.configure(text=d["sn"]+"  ·  点位数量 "+str(len(dev.get("points",{}))))
@@ -243,6 +250,15 @@ class App:
             for k,v in self.fields.items():v.configure(text=str(dev.get("points",{}).get(k,"—")))
             self.render_points(dev.get("points",{}),self.selected_dev,d["sn"])
         if self.selected_dev is None:self.render_points({},None,d["sn"])
+    def force_tree_click(self,event):
+        iid=self.tree.identify_row(event.y)
+        if not iid:return
+        if iid.startswith("g:"):
+            self.suppress_auto_read=True
+            try:self.tree.selection_set(iid);self.select();self.call()
+            finally:self.suppress_auto_read=False
+        else:
+            self.tree.selection_set(iid);self.select()
     def render_points(self,points,dev_id,sn):
         for w in self.points_frame.winfo_children():w.destroy()
         if dev_id is None:
@@ -319,7 +335,8 @@ class App:
             self.root.after(0,lambda:self.update_gateway_view(d))
         self.save();self.event(topic,raw);self.root.after(0,self.refresh_live_view)
     def update_gateway_view(self,d):
-        if self.selected_dev is not None or not self.devices:return
+        if self.selected_dev is not None or not self.devices or self.selected>=len(self.devices):return
+        if self.devices[self.selected] is not d:return
         for k,v in self.fields.items():v.configure(text=str(d.get(k,"—")))
         reboot=str(d.get("sys_need_reboot","0")) in ("1","true","True")
         self.fields["sys_need_reboot"].configure(fg="#ff6b7a" if reboot else "#4fe0a2",text="需要重启" if reboot else "不需要")
@@ -332,7 +349,7 @@ class App:
         current=self.selected_dev
         self.refresh()
         if self.selected < len(self.devices) and current is None:
-            self.tree.selection_set("g:"+str(self.selected));self.select()
+            self.tree.selection_set("g:"+str(self.selected));self.suppress_auto_read=True;self.select();self.suppress_auto_read=False
         elif current is not None and self.selected < len(self.devices):
             d=self.devices[self.selected]; dev=d.get("attached",{}).get(str(current),{})
             self.selected_dev=str(current)
@@ -347,6 +364,29 @@ class App:
             if len(x)!=16 or any(c not in "0123456789ABCDEF" for c in x):return messagebox.showerror("错误","SN 格式不正确")
             self.devices.append({"name":name.get().strip() or "新设备","sn":x,"online":False,"points":{}});self.save();self.refresh();self.mqtt.reconnect_subscribe();w.destroy()
         tk.Button(w,text="保存",command=ok,bg="#266fbd",fg="white",relief="flat",padx=20,pady=7).pack(pady=18)
+    def selected_gateway_index(self):
+        s=self.tree.selection()
+        if not s:return None
+        parts=s[0].split(":")
+        return int(parts[1]) if len(parts)>1 else None
+    def edit_device(self):
+        idx=self.selected_gateway_index()
+        if idx is None or idx>=len(self.devices):return messagebox.showinfo("提示","请先选择一个网关")
+        d=self.devices[idx];w=tk.Toplevel(self.root);w.title("修改设备");w.configure(bg="#0d1b2d");w.geometry("400x210")
+        tk.Label(w,text="设备名称",fg="white",bg="#0d1b2d").pack(anchor="w",padx=20,pady=(18,4));name=tk.Entry(w);name.pack(fill="x",padx=20);name.insert(0,d.get("name",""))
+        tk.Label(w,text="SN（16位大写十六进制）",fg="white",bg="#0d1b2d").pack(anchor="w",padx=20,pady=(10,4));sn=tk.Entry(w);sn.pack(fill="x",padx=20);sn.insert(0,d.get("sn",""))
+        def ok():
+            new_sn=sn.get().strip().upper()
+            if len(new_sn)!=16 or any(c not in "0123456789ABCDEF" for c in new_sn):return messagebox.showerror("错误","SN 格式不正确")
+            if any(i!=idx and x.get("sn")==new_sn for i,x in enumerate(self.devices)):return messagebox.showerror("错误","该 SN 已存在")
+            d["name"]=name.get().strip() or "新设备";d["sn"]=new_sn;d["online"]=False;d.pop("last_seen",None);self.save();self.refresh();self.mqtt.reconnect_subscribe();w.destroy()
+        tk.Button(w,text="保存",command=ok,bg="#266fbd",fg="white",relief="flat",padx=20,pady=7).pack(pady=18)
+    def delete_device(self):
+        idx=self.selected_gateway_index()
+        if idx is None or idx>=len(self.devices):return messagebox.showinfo("提示","请先选择一个网关")
+        d=self.devices[idx]
+        if not messagebox.askyesno("确认删除","确定从设备列表删除网关“"+d.get("name",d.get("sn",""))+"”及其挂载设备吗？"):return
+        self.devices.pop(idx);self.selected=0;self.selected_dev=None;self.save();self.refresh();self.mqtt.reconnect_subscribe()
     def call(self):
         if not self.devices:return
         d=self.devices[self.selected];self.gateway_read_id+=1;read_id=self.gateway_read_id;self.gateway_status.configure(text="正在读取网关参数…",fg="#ffc857");self.mqtt.publish(d["sn"],"s2",{"t":"call","d":{d["sn"]:{"ts":[],"mid":int(time.time())%10000}}})
@@ -367,6 +407,14 @@ class App:
         if not self.devices or self.selected_dev is None:return
         d=self.devices[self.selected];dev_id=str(self.selected_dev)
         self.mqtt.publish(d["sn"],"s",{"t":"call","d":{dev_id:{"ts":[],"mid":int(time.time())%10000}}})
+    def refresh_devices(self):
+        if not self.devices:return
+        d=self.devices[self.selected]
+        ids=list(d.get("attached",{}).keys()) or ["1"]
+        mid=int(time.time()*1000)%100000000
+        body={str(dev_id):{"ts":[],"mid":mid} for dev_id in ids}
+        try:self.mqtt.publish(d["sn"],"s",{"t":"call","d":body})
+        except Exception as e:messagebox.showerror("读取失败",str(e))
     def setdo(self,tag,val):
         if not self.devices:return
         d=self.devices[self.selected];dev_id=self.selected_dev or "240";val=self.normalize_value(val);self.mqtt.publish(d["sn"],"s",{"t":"set","d":{dev_id:{tag:val,"mid":int(time.time())%10000}}})

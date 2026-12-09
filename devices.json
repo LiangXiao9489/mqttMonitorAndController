@@ -30,8 +30,8 @@
       "u2_stopbits": "1",
       "u2_parity": "N"
     },
-    "ip": "10.136.24.124",
-    "uptime_s": "9",
+    "ip": "10.150.233.131",
+    "uptime_s": "2541",
     "imei": "868926082373009",
     "report_change_enable": "true",
     "sys_need_reboot": "0",
@@ -39,8 +39,8 @@
     "upload_interval_min": "5",
     "change_check_sec": "5",
     "model": "D700Tm_3RS485",
-    "fw": "1.0001",
-    "csq": "22",
+    "fw": "1.261209.1",
+    "csq": "23",
     "iccid": "898602B41026C0006874",
     "u1_baudrate": "9600",
     "u2_baudrate": "9600",
@@ -55,193 +55,7 @@
     "u2_parity": "N",
     "attached": {
       "1": {
-        "points": {
-          "sa": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "1500"
-          },
-          "ua": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "2200"
-          },
-          "p_forward": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "1234"
-          },
-          "ic": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "1000"
-          },
-          "qa": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "500"
-          },
-          "pa": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "1234"
-          },
-          "uc": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "2200"
-          },
-          "sc": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "1500"
-          },
-          "s": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "1500"
-          },
-          "qc": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "500"
-          },
-          "ia": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "1000"
-          },
-          "p_reverse": {
-            "t": "1796787150",
-            "q": "1",
-            "v": "0"
-          },
-          "in": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "1000"
-          },
-          "sb": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "1500"
-          },
-          "energy_forward_reactive": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "111111"
-          },
-          "ub": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "2200"
-          },
-          "p": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "1234"
-          },
-          "q": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "500"
-          },
-          "pfa": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "950"
-          },
-          "ct": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "80"
-          },
-          "pb": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "1234"
-          },
-          "qb": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "500"
-          },
-          "pt": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "1"
-          },
-          "energy_reverse_reactive": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "222222"
-          },
-          "energy_reverse_active": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "65432"
-          },
-          "energy_forward_active": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "123456"
-          },
-          "uab": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "3800"
-          },
-          "pf": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "950"
-          },
-          "pfb": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "950"
-          },
-          "ib": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "1000"
-          },
-          "fc": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "5000"
-          },
-          "fb": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "5000"
-          },
-          "fa": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "5000"
-          },
-          "pfc": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "950"
-          },
-          "uca": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "3800"
-          },
-          "ubc": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "3800"
-          },
-          "pc": {
-            "t": "1796787203",
-            "q": "1",
-            "v": "1234"
-          }
-        }
+        "points": {}
       },
       "03230619179356C9": {
         "points": {}
@@ -249,29 +63,29 @@
     },
     "up_slave_addr": "1",
     "meter_index": "1",
-    "last_seen": 1796787205.934488
+    "last_seen": 1796798049.516299
   },
   {
-    "name": "西安测试网关",
-    "sn": "1B1B00191791E9C9",
+    "name": "西安 热泵 dev22",
+    "sn": "2F1E001917948FC9",
     "online": true,
     "points": {},
     "last": "刚刚",
-    "ip": "10.117.253.217",
-    "uptime_s": "513",
-    "imei": "864317086420869",
+    "ip": "10.111.17.5",
+    "uptime_s": "1686",
+    "imei": "864317086416966",
     "report_change_enable": "false",
     "sys_need_reboot": "0",
     "sys_last_error": "",
     "upload_interval_min": "5",
     "change_check_sec": "5",
     "model": "D700Tm_3RS485",
-    "fw": "1.0001",
-    "csq": "18",
-    "iccid": "89860445102540181212",
+    "fw": "1.261209.1",
+    "csq": "23",
+    "iccid": "89860445102540181651",
     "u1_baudrate": "9600",
     "u2_baudrate": "9600",
-    "point_table_id": "5",
+    "point_table_id": "2",
     "u1_databits": "8",
     "report_real_enable": "false",
     "write_through_en": "true",
@@ -280,8 +94,89 @@
     "u1_stopbits": "1",
     "u2_stopbits": "1",
     "u2_parity": "N",
-    "up_slave_addr": "1",
+    "up_slave_addr": "22",
     "meter_index": "1",
-    "last_seen": 1796787143.7833707
+    "attached": {
+      "1": {
+        "points": {}
+      }
+    },
+    "last_seen": 1796798049.8992858
+  },
+  {
+    "name": "西安德力西dev16",
+    "sn": "043013190D8078C9",
+    "online": true,
+    "points": {},
+    "last": "刚刚",
+    "ip": "10.81.131.212",
+    "uptime_s": "747",
+    "imei": "864317086405019",
+    "report_change_enable": "false",
+    "sys_need_reboot": "0",
+    "sys_last_error": "",
+    "upload_interval_min": "5",
+    "change_check_sec": "5",
+    "model": "D700Tm_3RS485",
+    "fw": "1.261209.1",
+    "csq": "27",
+    "iccid": "89860445102540181621",
+    "u1_baudrate": "2400",
+    "u2_baudrate": "9600",
+    "point_table_id": "5",
+    "u1_databits": "8",
+    "report_real_enable": "false",
+    "write_through_en": "true",
+    "u2_databits": "8",
+    "u1_parity": "E",
+    "u1_stopbits": "1",
+    "u2_stopbits": "1",
+    "u2_parity": "N",
+    "up_slave_addr": "16",
+    "meter_index": "1",
+    "attached": {
+      "1": {
+        "points": {}
+      }
+    },
+    "last_seen": 1796798050.2456205
+  },
+  {
+    "name": "西安热表dev1",
+    "sn": "1B1B00191791E9C9",
+    "online": true,
+    "points": {},
+    "last": "刚刚",
+    "ip": "10.102.59.34",
+    "uptime_s": "1686",
+    "imei": "864317086420869",
+    "report_change_enable": "true",
+    "sys_need_reboot": "0",
+    "sys_last_error": "",
+    "up_slave_addr": "1",
+    "upload_interval_min": "5",
+    "csq": "28",
+    "change_check_sec": "5",
+    "model": "D700Tm_3RS485",
+    "fw": "1.0001",
+    "iccid": "89860445102540181212",
+    "u1_baudrate": "9600",
+    "u2_baudrate": "9600",
+    "meter_index": "1",
+    "point_table_id": "5",
+    "u1_databits": "8",
+    "report_real_enable": "true",
+    "write_through_en": "true",
+    "u2_databits": "8",
+    "u1_parity": "N",
+    "u1_stopbits": "1",
+    "u2_stopbits": "1",
+    "u2_parity": "N",
+    "attached": {
+      "1": {
+        "points": {}
+      }
+    },
+    "last_seen": 1796798049.8231237
   }
 ]
