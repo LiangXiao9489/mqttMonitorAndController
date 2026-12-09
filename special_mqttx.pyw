@@ -147,7 +147,7 @@ class App:
         body=tk.Frame(self.root,bg="#07111f");body.pack(fill="both",expand=True,padx=24,pady=(0,24))
         left=tk.Frame(body,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);left.pack(side="left",fill="y",padx=(0,16))
         tk.Label(left,text="设备列表",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",14,"bold")).pack(anchor="w",padx=16,pady=14)
-        self.tree=ttk.Treeview(left,columns=("name","sn","state"),show="headings",height=18);self.tree.heading("name",text="名称");self.tree.heading("sn",text="SN");self.tree.heading("state",text="状态");self.tree.column("name",width=140);self.tree.column("sn",width=145);self.tree.column("state",width=60);self.tree.pack(padx=10);self.tree.bind("<<TreeviewSelect>>",self.select);self.tree.bind("<ButtonRelease-1>",self.force_tree_click)
+        self.tree=ttk.Treeview(left,columns=("name","sn","state"),show="headings",height=18);self.tree.heading("name",text="名称");self.tree.heading("sn",text="SN");self.tree.heading("state",text="状态");self.tree.column("name",width=140);self.tree.column("sn",width=145);self.tree.column("state",width=60);self.tree.tag_configure("online",foreground="#4fe0a2");self.tree.tag_configure("offline",foreground="#e7f0fb");self.tree.pack(padx=10);self.tree.bind("<<TreeviewSelect>>",self.select);self.tree.bind("<ButtonRelease-1>",self.force_tree_click)
         tk.Button(left,text="＋ 添加设备",command=self.add,bg="#266fbd",fg="white",relief="flat",padx=16,pady=8).pack(fill="x",padx=16,pady=16)
         manage=tk.Frame(left,bg="#0d1b2d");manage.pack(fill="x",padx=16,pady=(0,16))
         tk.Button(manage,text="修改",command=self.edit_device,bg="#38536b",fg="white",relief="flat",padx=10,pady=6).pack(side="left",expand=True,fill="x",padx=(0,4))
@@ -159,15 +159,41 @@ class App:
         self.root.after(200,self.resize_raw_panel)
         self.title=tk.Label(right,text="请选择设备",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",18,"bold"));self.title.pack(anchor="w")
         self.meta=tk.Label(right,text="",fg="#89a0b8",bg="#07111f");self.meta.pack(anchor="w",pady=(4,16))
+        self.config_button=tk.Button(right,text="配置参数",command=self.open_gateway_config,bg="#266fbd",fg="white",relief="flat",padx=12,pady=7)
+        self.config_button.pack(anchor="e",pady=(0,8))
         self.info=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1)
         self.fields={}
-        for i,(label,key) in enumerate([("型号","model"),("固件","fw"),("IP","ip"),("CSQ","csq"),("IMEI","imei"),("运行秒数","uptime_s"),("当前上报间隔","upload_interval_min"),("当前变化检测","change_check_sec"),("当前定时上报","report_real_enable"),("当前变化上报","report_change_enable"),("当前写穿透","write_through_en"),("当前点表编号","point_table_id"),("网关对上位机地址","up_slave_addr"),("从机号","meter_index"),("U1波特率","u1_baudrate"),("U1数据位","u1_databits"),("U1停止位","u1_stopbits"),("U1校验","u1_parity"),("U2波特率","u2_baudrate"),("U2数据位","u2_databits"),("U2停止位","u2_stopbits"),("U2校验","u2_parity"),("需要重启","sys_need_reboot"),("最近一次错误","sys_last_error")]):
-            box=tk.Frame(self.info,bg="#0d1b2d");box.grid(row=i//4,column=i%4,sticky="ew",padx=14,pady=12);self.info.grid_columnconfigure(i%4,weight=1);tk.Label(box,text=label,fg="#89a0b8",bg="#0d1b2d").pack(anchor="w");v=tk.Label(box,text="—",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",12,"bold"));v.pack(anchor="w");self.fields[key]=v
+        current_groups=[
+            ("基本信息",[("型号","model"),("固件","fw"),("IP","ip"),("CSQ","csq"),("IMEI","imei"),("运行秒数","uptime_s")]),
+            ("U1 下行参数",[("波特率","u1_baudrate"),("数据位","u1_databits"),("停止位","u1_stopbits"),("校验","u1_parity")]),
+            ("U2 上行参数",[("波特率","u2_baudrate"),("数据位","u2_databits"),("停止位","u2_stopbits"),("校验","u2_parity")]),
+            ("协议转换 / 站点配置",[("当前点表编号","point_table_id"),("网关对上位机地址","up_slave_addr"),("从机号","meter_index")]),
+            ("上报策略",[("当前上报间隔","upload_interval_min"),("当前变化检测","change_check_sec"),("当前定时上报","report_real_enable"),("当前变化上报","report_change_enable"),("当前写穿透","write_through_en")]),
+            ("运行状态",[("需要重启","sys_need_reboot"),("最近一次错误","sys_last_error")])]
+        self.info.grid_columnconfigure(0,weight=1);self.info.grid_columnconfigure(1,weight=1)
+        for gi,(group,items) in enumerate(current_groups):
+            section=tk.LabelFrame(self.info,text=group,fg="#54d6ff",bg="#0d1b2d",bd=1,highlightbackground="#1d3853",highlightthickness=1,padx=4,pady=4)
+            section.grid(row=gi//2,column=gi%2,sticky="nsew",padx=6,pady=6)
+            for i,(label,key) in enumerate(items):
+                box=tk.Frame(section,bg="#0d1b2d");box.grid(row=i//2,column=i%2,sticky="ew",padx=8,pady=8);section.grid_columnconfigure(i%2,weight=1)
+                tk.Label(box,text=label,fg="#89a0b8",bg="#0d1b2d").pack(anchor="w")
+                v=tk.Label(box,text="—",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",12,"bold"));v.pack(anchor="w");self.fields[key]=v
         self.gateway_editor=tk.Frame(right,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1)
         self.gateway_entries={}
-        for i,(tag,label) in enumerate([("upload_interval_min","上报间隔"),("change_check_sec","变化检测"),("report_real_enable","定时上报"),("report_change_enable","变化上报"),("write_through_en","写穿透"),("point_table_id","点表编号"),("up_slave_addr","网关对上位机地址"),("meter_index","从机号"),("u1_baudrate","U1波特率"),("u1_databits","U1数据位"),("u1_stopbits","U1停止位"),("u1_parity","U1校验"),("u2_baudrate","U2波特率"),("u2_databits","U2数据位"),("u2_stopbits","U2停止位"),("u2_parity","U2校验")]):
-            box=tk.Frame(self.gateway_editor,bg="#10243a");box.grid(row=i//7,column=i%7,sticky="ew",padx=8,pady=10);self.gateway_editor.grid_columnconfigure(i%7,weight=1);tk.Label(box,text=label,fg="#89a0b8",bg="#10243a").pack(anchor="w");ent=tk.Entry(box,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=12);ent.pack(anchor="w",pady=4);self.gateway_entries[tag]=ent
-        tk.Button(self.gateway_editor,text="写入网关参数",command=self.write_gateway,bg="#266fbd",fg="white",relief="flat",padx=10).grid(row=3,column=0,padx=8,pady=8,sticky="w")
+        editor_groups=[
+            ("上报策略",[("upload_interval_min","上报间隔"),("change_check_sec","变化检测"),("report_real_enable","定时上报"),("report_change_enable","变化上报"),("write_through_en","写穿透")]),
+            ("协议转换 / 站点配置",[("point_table_id","点表编号"),("up_slave_addr","网关对上位机地址"),("meter_index","从机号")]),
+            ("U1 下行参数",[("u1_baudrate","波特率"),("u1_databits","数据位"),("u1_stopbits","停止位"),("u1_parity","校验")]),
+            ("U2 上行参数",[("u2_baudrate","波特率"),("u2_databits","数据位"),("u2_stopbits","停止位"),("u2_parity","校验")])]
+        self.gateway_editor.grid_columnconfigure(0,weight=1);self.gateway_editor.grid_columnconfigure(1,weight=1)
+        for gi,(group,items) in enumerate(editor_groups):
+            section=tk.LabelFrame(self.gateway_editor,text=group,fg="#54d6ff",bg="#10243a",bd=1,highlightbackground="#1d3853",highlightthickness=1,padx=4,pady=2)
+            section.grid(row=gi//2,column=gi%2,sticky="nsew",padx=6,pady=6)
+            for i,(tag,label) in enumerate(items):
+                box=tk.Frame(section,bg="#10243a");box.grid(row=i//3,column=i%3,sticky="ew",padx=6,pady=6);section.grid_columnconfigure(i%3,weight=1)
+                tk.Label(box,text=label,fg="#89a0b8",bg="#10243a").pack(anchor="w")
+                ent=tk.Entry(box,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=12);ent.pack(anchor="w",pady=4);self.gateway_entries[tag]=ent
+        tk.Button(self.gateway_editor,text="写入网关参数",command=self.write_gateway,bg="#266fbd",fg="white",relief="flat",padx=10).grid(row=2,column=0,columnspan=2,padx=8,pady=8,sticky="w")
         self.gateway_actions=tk.Frame(right,bg="#07111f")
         tk.Button(self.gateway_actions,text="远程重启",command=lambda:self.gateway_action("reboot"),bg="#8b5a24",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
         tk.Button(self.gateway_actions,text="恢复出厂设置",command=lambda:self.gateway_action("factoryReset"),bg="#803b4b",fg="white",relief="flat",padx=12,pady=7).pack(side="left")
@@ -210,7 +236,7 @@ class App:
     def refresh(self):
         for x in self.tree.get_children():self.tree.delete(x)
         for i,d in enumerate(self.devices):
-            gid="g:"+str(i); self.tree.insert("", "end",iid=gid,values=("网关 · "+d.get("name",""),d["sn"],"在线" if d.get("online") else "等待"),open=True)
+            gid="g:"+str(i); self.tree.insert("", "end",iid=gid,values=("网关 · "+d.get("name",""),d["sn"],"在线" if d.get("online") else "离线"),tags=("online" if d.get("online") else "offline",),open=True)
             if not d.get("online"): continue
             for dev_id,dev in sorted(d.get("attached",{}).items()):
                 if str(dev_id)==str(d.get("sn")): continue
@@ -224,10 +250,9 @@ class App:
         if self.selected_dev is None:
             self.title.configure(text="网关 · "+d.get("name","设备"));self.meta.configure(text=d["sn"]+"  ·  网关自身参数")
             self.info.pack(fill="x",before=self.points_title)
-            self.gateway_editor.pack(fill="x",before=self.points_title,pady=(8,0))
-            self.gateway_actions.pack(fill="x",before=self.points_title,pady=(8,0))
-            self.query_button.configure(text="查询网关参数",command=self.call)
-            self.points_title.pack_forget();self.points_area.pack_forget();self.control_bar.pack(fill="x",pady=16)
+            self.config_button.pack(anchor="e",pady=(0,8))
+            self.gateway_editor.pack_forget();self.gateway_actions.pack_forget();self.control_bar.pack_forget()
+            self.points_title.pack_forget();self.points_area.pack_forget();self.control_bar.pack_forget()
             if d.get("online"):
                 for k,v in self.fields.items():v.configure(text=str(d.get(k,"—")))
             else:
@@ -245,6 +270,7 @@ class App:
             self.info.pack_forget()
             self.gateway_editor.pack_forget()
             self.gateway_actions.pack_forget()
+            self.config_button.pack_forget()
             self.query_button.configure(text="读取设备全量",command=self.call_device)
             self.points_title.pack(anchor="w",pady=(16,6));self.points_area.pack(fill="x");self.control_bar.pack(fill="x",pady=16)
             for k,v in self.fields.items():v.configure(text=str(dev.get("points",{}).get(k,"—")))
@@ -284,10 +310,36 @@ class App:
         except Exception as e:messagebox.showerror("写入失败",str(e))
     def write_gateway(self):
         if not self.devices:return
-        d=self.devices[self.selected]; values={k:self.normalize_value(e.get()) for k,e in self.gateway_entries.items() if e.get()!=""}
+        entries=getattr(self,"config_entries",None) or self.gateway_entries
+        d=self.devices[self.selected]; values={k:self.normalize_value(e.get()) for k,e in entries.items() if e.get()!=""}
         mid=int(time.time()*1000)%100000000;values["mid"]=mid;self.pending_writes[str(mid)]=( "gateway","网关参数");self.root.after(10000,lambda:self.write_timeout(mid,"网关参数"))
         try:self.mqtt.publish(d["sn"],"s2",{"t":"set","d":{d["sn"]:values}})
         except Exception as e:messagebox.showerror("写入失败",str(e))
+    def open_gateway_config(self):
+        if not self.devices or self.selected_dev is not None:return
+        if getattr(self,"config_window",None) is not None and self.config_window.winfo_exists():
+            self.config_window.lift();return
+        d=self.devices[self.selected]
+        win=tk.Toplevel(self.root);self.config_window=win;win.title("网关配置 · "+d.get("name","设备"));win.geometry("760x650");win.configure(bg="#07111f");win.transient(self.root)
+        win.protocol("WM_DELETE_WINDOW",lambda:(setattr(self,"config_entries",None),win.destroy()))
+        tk.Label(win,text="网关配置参数",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",16,"bold")).pack(anchor="w",padx=18,pady=(16,2))
+        tk.Label(win,text=d["sn"]+"  ·  修改后点击写入网关参数",fg="#89a0b8",bg="#07111f").pack(anchor="w",padx=18,pady=(0,10))
+        area=tk.Frame(win,bg="#07111f");area.pack(fill="both",expand=True,padx=12)
+        self.config_entries={}
+        groups=[("上报策略",[("upload_interval_min","上报间隔"),("change_check_sec","变化检测"),("report_real_enable","定时上报"),("report_change_enable","变化上报"),("write_through_en","写穿透")]),("协议转换 / 站点配置",[("point_table_id","点表编号"),("up_slave_addr","网关对上位机地址"),("meter_index","从机号")]),("U1 下行参数",[("u1_baudrate","波特率"),("u1_databits","数据位"),("u1_stopbits","停止位"),("u1_parity","校验")]),("U2 上行参数",[("u2_baudrate","波特率"),("u2_databits","数据位"),("u2_stopbits","停止位"),("u2_parity","校验")])]
+        for gi,(group,items) in enumerate(groups):
+            section=tk.LabelFrame(area,text=group,fg="#54d6ff",bg="#0d1b2d",bd=1,highlightbackground="#1d3853",highlightthickness=1,padx=5,pady=5);section.grid(row=gi//2,column=gi%2,sticky="nsew",padx=6,pady=6)
+            area.grid_columnconfigure(gi%2,weight=1);area.grid_rowconfigure(gi//2,weight=1)
+            for i,(tag,label) in enumerate(items):
+                box=tk.Frame(section,bg="#0d1b2d");box.grid(row=i//2,column=i%2,sticky="ew",padx=7,pady=7);section.grid_columnconfigure(i%2,weight=1)
+                tk.Label(box,text=label,fg="#89a0b8",bg="#0d1b2d").pack(anchor="w")
+                ent=tk.Entry(box,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=14);ent.pack(fill="x",pady=4);ent.insert(0,str(d.get(tag,"")));self.config_entries[tag]=ent
+        buttons=tk.Frame(win,bg="#07111f");buttons.pack(fill="x",padx=18,pady=14)
+        tk.Button(buttons,text="查询网关参数",command=self.call,bg="#266fbd",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(0,8))
+        tk.Button(buttons,text="刷新设备信息",command=self.refresh_devices,bg="#38536b",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(0,8))
+        tk.Button(buttons,text="写入网关参数",command=self.write_gateway,bg="#266fbd",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(0,8))
+        tk.Button(buttons,text="远程重启",command=lambda:self.gateway_action("reboot"),bg="#8b5a24",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(0,8))
+        tk.Button(buttons,text="恢复出厂设置",command=lambda:self.gateway_action("factoryReset"),bg="#803b4b",fg="white",relief="flat",padx=10,pady=7).pack(side="left")
     def gateway_action(self,action):
         if not self.devices:return
         title="远程重启" if action=="reboot" else "恢复出厂设置"
