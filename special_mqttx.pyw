@@ -120,7 +120,10 @@ class App:
             timeout=max(90,interval*120+30)
             if d.get("online") and d.get("last_seen") and now-d["last_seen"]>timeout:
                 d["online"]=False;changed=True
-        if changed:self.refresh()
+        if changed:
+            self.refresh()
+            if self.selected<len(self.devices) and not self.devices[self.selected].get("online"):
+                self.selected_dev=None;self.tree.selection_set("g:"+str(self.selected));self.select()
         self.root.after(5000,self.check_online)
     def normalize_value(self,value):
         if isinstance(value,bool):return "1" if value else "0"
@@ -170,8 +173,11 @@ class App:
         self.points_canvas.bind_all("<MouseWheel>",lambda e:self.points_canvas.yview_scroll(int(-e.delta/120),"units"))
         self.control_bar=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);self.control_bar.pack(fill="x",pady=16)
         self.query_button=tk.Button(self.control_bar,text="查询网关参数",command=self.call,bg="#266fbd",fg="white",relief="flat",padx=12,pady=8);self.query_button.pack(side="left",padx=14,pady=14)
-        self.raw_title=tk.Label(raw_panel,text="原始消息流",fg="#e7f0fb",bg="#06101b",font=("Segoe UI",13,"bold"));self.raw_title.pack(anchor="w",padx=12,pady=(10,4))
+        raw_header=tk.Frame(raw_panel,bg="#06101b");raw_header.pack(fill="x",padx=12,pady=(10,4))
+        self.raw_title=tk.Label(raw_header,text="原始消息流",fg="#e7f0fb",bg="#06101b",font=("Segoe UI",13,"bold"));self.raw_title.pack(side="left")
+        tk.Button(raw_header,text="清屏",command=self.clear_log,bg="#26384b",fg="#e7f0fb",relief="flat",padx=8,pady=3).pack(side="right")
         self.log=tk.Text(raw_panel,bg="#06101b",fg="#9eb8cf",insertbackground="white",height=10,relief="flat",font=("Consolas",10));self.log.pack(fill="both",expand=True,padx=10,pady=(4,10))
+        self.log_has_entries=False
         self.refresh()
     def resize_raw_panel(self,event=None):
         width=self.split.winfo_width()
@@ -184,7 +190,11 @@ class App:
         except tk.TclError:
             pass
     def event(self,a,b):self.root.after(0,lambda:self.logline(a,b))
-    def logline(self,a,b):self.log.insert("end",time.strftime("%H:%M:%S")+"  "+a+"  "+b+"\n");self.log.see("end");self.status.configure(text="● 已连接" if a=="broker" and "已连接" in b else self.status.cget("text"))
+    def logline(self,a,b):
+        if self.log_has_entries:self.log.insert("end","\n"+"─"*max(20,int(self.log.winfo_width()/8))+"\n")
+        self.log.insert("end",time.strftime("%H:%M:%S")+"  "+a+"  "+b+"\n");self.log_has_entries=True;self.log.see("end");self.status.configure(text="● 已连接" if a=="broker" and "已连接" in b else self.status.cget("text"))
+    def clear_log(self):
+        self.log.delete("1.0","end");self.log_has_entries=False
     def refresh(self):
         for x in self.tree.get_children():self.tree.delete(x)
         for i,d in enumerate(self.devices):
@@ -205,12 +215,15 @@ class App:
             self.gateway_actions.pack(fill="x",before=self.points_title,pady=(8,0))
             self.query_button.configure(text="查询网关参数",command=self.call)
             self.points_title.pack_forget();self.points_area.pack_forget();self.control_bar.pack(fill="x",pady=16)
-            for k,v in self.fields.items():v.configure(text=str(d.get(k,"—")))
+            if d.get("online"):
+                for k,v in self.fields.items():v.configure(text=str(d.get(k,"—")))
+            else:
+                for v in self.fields.values():v.configure(text="—",fg="#89a0b8")
             reboot=str(d.get("sys_need_reboot","0")) in ("1","true","True")
             self.fields["sys_need_reboot"].configure(fg="#ff6b7a" if reboot else "#4fe0a2",text="需要重启" if reboot else "不需要")
             last_error=str(d.get("sys_last_error","") or "")
             self.fields["sys_last_error"].configure(fg="#ff6b7a" if last_error else "#4fe0a2",text=("最近一次错误："+last_error) if last_error else "无错误")
-            for tag,ent in self.gateway_entries.items():ent.delete(0,"end");ent.insert(0,str(d.get(tag,"")))
+            for tag,ent in self.gateway_entries.items():ent.delete(0,"end");ent.insert(0,str(d.get(tag,"")) if d.get("online") else "")
         else:
             dev=d.get("attached",{}).get(self.selected_dev,{})
             self.title.configure(text="挂载设备 · dev_id "+self.selected_dev);self.meta.configure(text=d["sn"]+"  ·  点位数量 "+str(len(dev.get("points",{}))))
