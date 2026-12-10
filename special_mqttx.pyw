@@ -103,10 +103,15 @@ class App:
     def load_ota_profile(self):
         try:
             data=json.load(open(OTA_CFG,encoding="utf-8"))
-            return {k:str(data.get(k,"")) for k in ("url","size","crc")}
-        except:return {"url":"","size":"","crc":""}
+            if isinstance(data,dict) and isinstance(data.get("profiles"),list):return data
+            if isinstance(data,dict) and any(data.get(k) for k in ("url","size","crc")):
+                return {"profiles":[{"version":"未命名","url":str(data.get("url","")),"size":str(data.get("size","")),"crc":str(data.get("crc",""))}],"last_selected":"未命名"}
+        except:pass
+        return {"profiles":[],"last_selected":""}
     def save_ota_profile(self,values):
-        self.ota_profile={k:str(values.get(k,"")) for k in ("url","size","crc")}
+        profile={"version":str(values.get("version","")),"url":str(values.get("url","")),"size":str(values.get("size","")),"crc":str(values.get("crc",""))}
+        profiles=[p for p in self.ota_profile.get("profiles",[]) if p.get("version")!=profile["version"]]
+        profiles.append(profile);self.ota_profile={"profiles":profiles,"last_selected":profile["version"]}
         json.dump(self.ota_profile,open(OTA_CFG,"w",encoding="utf-8"),ensure_ascii=False,indent=2)
     def load_point_tables(self):
         path=os.path.join(BASE,"extra","Air780_EPM_EHV","data","point_table.lua")
@@ -271,8 +276,9 @@ class App:
         if self.selected_dev is None:
             self.title.configure(text="网关 · "+d.get("name","设备"));self.meta.configure(text=d["sn"]+"  ·  网关自身参数")
             self.config_button.pack(side="right",padx=(8,18))
-            self.info.pack(fill="x",before=self.gateway_toolbar)
+            self.info.pack_forget();self.gateway_toolbar.pack_forget()
             self.gateway_toolbar.pack(fill="x",pady=(0,8))
+            self.info.pack(fill="x")
             self.gateway_editor.pack_forget();self.gateway_actions.pack_forget();self.control_bar.pack_forget()
             self.points_title.pack_forget();self.points_area.pack_forget();self.control_bar.pack_forget()
             if d.get("online"):
@@ -293,6 +299,7 @@ class App:
             self.config_button.pack_forget()
             self.gateway_toolbar.pack_forget()
             self.query_button.configure(text="读取设备全量",command=self.call_device)
+            self.refresh_devices_button.pack_forget()
             self.points_title.pack(anchor="w",pady=(16,6));self.points_area.pack(fill="x");self.control_bar.pack(fill="x",pady=16)
             for k,v in self.fields.items():v.configure(text=str(dev.get("points",{}).get(k,"—")))
             self.render_points(dev.get("points",{}),self.selected_dev,d["sn"])
@@ -372,19 +379,60 @@ class App:
         except Exception as e:messagebox.showerror("操作失败",str(e))
     def open_ota(self):
         if not self.devices or self.selected_dev is not None:return
-        if self.ota_window is not None and self.ota_window.winfo_exists():self.ota_window.lift();return
-        d=self.devices[self.selected];win=tk.Toplevel(self.root);self.ota_window=win;win.title("OTA升级 · "+d.get("name","设备"));win.geometry("520x330");win.configure(bg="#07111f");win.transient(self.root)
+        if getattr(self,"firmware_manager",None) is not None and self.firmware_manager.winfo_exists():self.firmware_manager.lift();return
+        d=self.devices[self.selected];win=tk.Toplevel(self.root);self.firmware_manager=win;win.title("固件版本管理器 · "+d.get("name","设备"));win.geometry("760x430");win.configure(bg="#07111f");win.transient(self.root)
+        win.protocol("WM_DELETE_WINDOW",win.destroy)
+        tk.Label(win,text="固件版本管理器",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",16,"bold")).pack(anchor="w",padx=20,pady=(18,4))
+        tk.Label(win,text="选择已保存的固件版本，或添加新的固件信息",fg="#89a0b8",bg="#07111f").pack(anchor="w",padx=20,pady=(0,12))
+        cols=("version","size","crc","url");tree=ttk.Treeview(win,columns=cols,show="headings",height=11);self.ota_profiles_tree=tree
+        for col,text,width in (("version","版本号",100),("size","文件大小",100),("crc","CRC32",110),("url","固件 URL",390)):
+            tree.heading(col,text=text);tree.column(col,width=width,anchor="w")
+        tree.pack(fill="both",expand=True,padx=20,pady=4);self.refresh_ota_profiles()
+        buttons=tk.Frame(win,bg="#07111f");buttons.pack(fill="x",padx=20,pady=14)
+        tk.Button(buttons,text="添加固件信息",command=self.add_ota_profile,bg="#266fbd",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
+        tk.Button(buttons,text="删除固件信息",command=self.delete_ota_profile,bg="#803b4b",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
+        tk.Button(buttons,text="选择固件信息",command=self.select_ota_profile,bg="#8a4fb3",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
+        tk.Button(buttons,text="取消",command=win.destroy,bg="#38536b",fg="white",relief="flat",padx=12,pady=7).pack(side="right")
+    def refresh_ota_profiles(self):
+        if not hasattr(self,"ota_profiles_tree") or not self.ota_profiles_tree.winfo_exists():return
+        for item in self.ota_profiles_tree.get_children():self.ota_profiles_tree.delete(item)
+        for p in self.ota_profile.get("profiles",[]):self.ota_profiles_tree.insert("","end",values=(p.get("version",""),p.get("size",""),p.get("crc",""),p.get("url","")))
+    def add_ota_profile(self):
+        win=tk.Toplevel(self.firmware_manager);win.title("添加固件信息");win.geometry("560x300");win.configure(bg="#07111f");entries={}
+        form=tk.Frame(win,bg="#0d1b2d");form.pack(fill="x",padx=18,pady=18)
+        for i,(key,label) in enumerate((("version","版本号"),("url","固件 URL"),("size","文件大小（字节）"),("crc","CRC32"))):
+            tk.Label(form,text=label,fg="#89a0b8",bg="#0d1b2d").grid(row=i,column=0,sticky="w",padx=12,pady=7);ent=tk.Entry(form,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=45);ent.grid(row=i,column=1,padx=12,pady=7);entries[key]=ent
+        def save():
+            vals={k:e.get().strip() for k,e in entries.items()}
+            if not all(vals.values()):return messagebox.showwarning("参数不完整","请填写四个参数。",parent=win)
+            try:int(vals["size"])
+            except ValueError:return messagebox.showwarning("参数错误","文件大小必须是整数。",parent=win)
+            self.save_ota_profile(vals);self.refresh_ota_profiles();win.destroy()
+        bar=tk.Frame(win,bg="#07111f");bar.pack(fill="x",padx=18);tk.Button(bar,text="保存",command=save,bg="#266fbd",fg="white",relief="flat",padx=14,pady=7).pack(side="left");tk.Button(bar,text="取消",command=win.destroy,bg="#38536b",fg="white",relief="flat",padx=14,pady=7).pack(side="left",padx=8)
+    def delete_ota_profile(self):
+        s=self.ota_profiles_tree.selection()
+        if not s:return
+        version=self.ota_profiles_tree.item(s[0],"values")[0]
+        if not messagebox.askyesno("确认删除","确定删除固件版本“%s”吗？"%version,parent=self.firmware_manager):return
+        self.ota_profile["profiles"]=[p for p in self.ota_profile.get("profiles",[]) if p.get("version")!=version];self.save_ota_file();self.refresh_ota_profiles()
+    def save_ota_file(self):json.dump(self.ota_profile,open(OTA_CFG,"w",encoding="utf-8"),ensure_ascii=False,indent=2)
+    def select_ota_profile(self):
+        s=self.ota_profiles_tree.selection()
+        if not s:return messagebox.showinfo("提示","请先选择一个固件版本。",parent=self.firmware_manager)
+        version=self.ota_profiles_tree.item(s[0],"values")[0];profile=next(p for p in self.ota_profile.get("profiles",[]) if p.get("version")==version);self.ota_profile["last_selected"]=version;self.save_ota_file();self.firmware_manager.destroy();self.firmware_manager=None;self.open_ota_form(profile)
+    def open_ota_form(self,profile):
+        d=self.devices[self.selected];win=tk.Toplevel(self.root);self.ota_window=win;win.title("OTA升级 · "+d.get("name","设备"));win.geometry("520x375");win.configure(bg="#07111f");win.transient(self.root);win.protocol("WM_DELETE_WINDOW",self.close_ota)
         win.protocol("WM_DELETE_WINDOW",self.close_ota)
         tk.Label(win,text="远程 OTA 升级",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",16,"bold")).pack(anchor="w",padx=20,pady=(18,4))
         tk.Label(win,text="网关 SN："+d["sn"],fg="#89a0b8",bg="#07111f").pack(anchor="w",padx=20,pady=(0,12))
         form=tk.Frame(win,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);form.pack(fill="x",padx=18,pady=4)
         self.ota_entries={}
-        for i,(key,label) in enumerate((("url","固件 URL"),("size","文件大小（字节）"),("crc","CRC32"))):
+        for i,(key,label) in enumerate((("version","版本号"),("url","固件 URL"),("size","文件大小（字节）"),("crc","CRC32"))):
             tk.Label(form,text=label,fg="#89a0b8",bg="#0d1b2d").grid(row=i,column=0,sticky="w",padx=12,pady=9)
-            ent=tk.Entry(form,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=42);ent.grid(row=i,column=1,sticky="ew",padx=12,pady=9);ent.insert(0,self.ota_profile.get(key,""));self.ota_entries[key]=ent
+            ent=tk.Entry(form,bg="#071625",fg="#e7f0fb",relief="flat",width=42);ent.grid(row=i,column=1,sticky="ew",padx=12,pady=9);ent.insert(0,profile.get(key,""));ent.configure(state="readonly");self.ota_entries[key]=ent
         form.grid_columnconfigure(1,weight=1)
         self.ota_status=tk.Label(win,text="填写参数后点击开始 OTA",fg="#89a0b8",bg="#07111f");self.ota_status.pack(anchor="w",padx=20,pady=(12,8))
-        buttons=tk.Frame(win,bg="#07111f");buttons.pack(fill="x",padx=20,pady=8)
+        buttons=tk.Frame(win,bg="#07111f");buttons.pack(fill="x",padx=20,pady=8);self.ota_button_bar=buttons
         tk.Button(buttons,text="开始 OTA",command=self.start_ota,bg="#8a4fb3",fg="white",relief="flat",padx=14,pady=7).pack(side="left",padx=(0,8))
         tk.Button(buttons,text="取消",command=self.close_ota,bg="#38536b",fg="white",relief="flat",padx=14,pady=7).pack(side="left")
     def start_ota(self):
@@ -400,21 +448,22 @@ class App:
             if isinstance(w,tk.Frame):
                 for child in w.winfo_children():
                     if isinstance(child,tk.Button) and child.cget("text")=="开始 OTA":child.configure(state="disabled")
-        values["mid"]=self.ota_mid
+        payload={k:values[k] for k in ("url","size","crc")};payload["mid"]=self.ota_mid
         try:
-            self.mqtt.publish(d["sn"],"s2",{"t":"ota","d":{d["sn"]:values}})
+            self.mqtt.publish(d["sn"],"s2",{"t":"ota","d":{d["sn"]:payload}})
             self.root.after(10000,lambda mid=self.ota_mid:self.ota_timeout(mid))
         except Exception as e:self.ota_finish(False,"发送失败："+str(e))
     def ota_timeout(self,mid):
         if self.ota_mid==mid and not (self.ota_download_ok and self.ota_verify_ok):self.ota_finish(False,"OTA 超时：10 秒内未收到两阶段成功确认")
     def ota_finish(self,success,text):
         if self.ota_window is None or not self.ota_window.winfo_exists():return
+        self.ota_mid=None
         self.ota_status.configure(text=("OTA 成功："+text) if success else ("OTA 升级失败："+text),fg="#4fe0a2" if success else "#ff6b7a")
         for w in self.ota_window.winfo_children():
             if isinstance(w,tk.Frame):
                 for child in w.winfo_children():
                     if isinstance(child,tk.Button):child.configure(state="disabled")
-        tk.Button(self.ota_window,text="确认",command=self.close_ota,bg="#266fbd",fg="white",relief="flat",padx=18,pady=7).pack(pady=8)
+        tk.Button(self.ota_button_bar,text="确认",command=self.close_ota,bg="#266fbd",fg="white",relief="flat",padx=18,pady=7).pack(side="right",padx=(8,24))
     def close_ota(self):
         if self.ota_window is not None and self.ota_window.winfo_exists():self.ota_window.destroy()
         self.ota_window=None;self.ota_entries={};self.ota_mid=None
