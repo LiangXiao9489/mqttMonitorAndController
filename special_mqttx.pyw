@@ -380,7 +380,7 @@ class App:
     def open_ota(self):
         if not self.devices or self.selected_dev is not None:return
         if getattr(self,"firmware_manager",None) is not None and self.firmware_manager.winfo_exists():self.firmware_manager.lift();return
-        d=self.devices[self.selected];win=tk.Toplevel(self.root);self.firmware_manager=win;win.title("固件版本管理器 · "+d.get("name","设备"));win.geometry("760x430");win.configure(bg="#07111f");win.transient(self.root)
+        d=self.devices[self.selected];win=tk.Toplevel(self.root);self.firmware_manager=win;win.title("固件版本管理器 · "+d.get("name","设备"));win.geometry("960x590");win.configure(bg="#07111f");win.transient(self.root)
         win.protocol("WM_DELETE_WINDOW",win.destroy)
         tk.Label(win,text="固件版本管理器",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",16,"bold")).pack(anchor="w",padx=20,pady=(18,4))
         tk.Label(win,text="选择已保存的固件版本，或添加新的固件信息",fg="#89a0b8",bg="#07111f").pack(anchor="w",padx=20,pady=(0,12))
@@ -390,6 +390,7 @@ class App:
         tree.pack(fill="both",expand=True,padx=20,pady=4);self.refresh_ota_profiles()
         buttons=tk.Frame(win,bg="#07111f");buttons.pack(fill="x",padx=20,pady=14)
         tk.Button(buttons,text="添加固件信息",command=self.add_ota_profile,bg="#266fbd",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
+        tk.Button(buttons,text="修改固件信息",command=self.edit_ota_profile,bg="#527b9c",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
         tk.Button(buttons,text="删除固件信息",command=self.delete_ota_profile,bg="#803b4b",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
         tk.Button(buttons,text="选择固件信息",command=self.select_ota_profile,bg="#8a4fb3",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
         tk.Button(buttons,text="取消",command=win.destroy,bg="#38536b",fg="white",relief="flat",padx=12,pady=7).pack(side="right")
@@ -415,26 +416,47 @@ class App:
         version=self.ota_profiles_tree.item(s[0],"values")[0]
         if not messagebox.askyesno("确认删除","确定删除固件版本“%s”吗？"%version,parent=self.firmware_manager):return
         self.ota_profile["profiles"]=[p for p in self.ota_profile.get("profiles",[]) if p.get("version")!=version];self.save_ota_file();self.refresh_ota_profiles()
+    def edit_ota_profile(self):
+        s=self.ota_profiles_tree.selection()
+        if not s:return messagebox.showinfo("提示","请先选择一个固件版本。",parent=self.firmware_manager)
+        old_version=self.ota_profiles_tree.item(s[0],"values")[0];profile=next(p for p in self.ota_profile.get("profiles",[]) if p.get("version")==old_version)
+        win=tk.Toplevel(self.firmware_manager);win.title("修改固件信息");win.geometry("560x300");win.configure(bg="#07111f");entries={}
+        form=tk.Frame(win,bg="#0d1b2d");form.pack(fill="x",padx=18,pady=18)
+        for i,(key,label) in enumerate((("version","版本号"),("url","固件 URL"),("size","文件大小（字节）"),("crc","CRC32"))):
+            tk.Label(form,text=label,fg="#89a0b8",bg="#0d1b2d").grid(row=i,column=0,sticky="w",padx=12,pady=7);ent=tk.Entry(form,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=45);ent.grid(row=i,column=1,padx=12,pady=7);ent.insert(0,str(profile.get(key,"")));entries[key]=ent
+        def save_edit():
+            vals={k:e.get().strip() for k,e in entries.items()}
+            if not all(vals.values()):return messagebox.showwarning("参数不完整","请填写四个参数。",parent=win)
+            try:int(vals["size"])
+            except ValueError:return messagebox.showwarning("参数错误","文件大小必须是整数。",parent=win)
+            for p in self.ota_profile.get("profiles",[]):
+                if p.get("version")==old_version:p.update(vals)
+            self.ota_profile["last_selected"]=vals["version"];self.save_ota_file();self.refresh_ota_profiles();win.destroy()
+        bar=tk.Frame(win,bg="#07111f");bar.pack(fill="x",padx=18);tk.Button(bar,text="保存修改",command=save_edit,bg="#266fbd",fg="white",relief="flat",padx=14,pady=7).pack(side="left");tk.Button(bar,text="返回",command=win.destroy,bg="#38536b",fg="white",relief="flat",padx=14,pady=7).pack(side="left",padx=8)
     def save_ota_file(self):json.dump(self.ota_profile,open(OTA_CFG,"w",encoding="utf-8"),ensure_ascii=False,indent=2)
     def select_ota_profile(self):
         s=self.ota_profiles_tree.selection()
         if not s:return messagebox.showinfo("提示","请先选择一个固件版本。",parent=self.firmware_manager)
         version=self.ota_profiles_tree.item(s[0],"values")[0];profile=next(p for p in self.ota_profile.get("profiles",[]) if p.get("version")==version);self.ota_profile["last_selected"]=version;self.save_ota_file();self.firmware_manager.destroy();self.firmware_manager=None;self.open_ota_form(profile)
     def open_ota_form(self,profile):
-        d=self.devices[self.selected];win=tk.Toplevel(self.root);self.ota_window=win;win.title("OTA升级 · "+d.get("name","设备"));win.geometry("520x375");win.configure(bg="#07111f");win.transient(self.root);win.protocol("WM_DELETE_WINDOW",self.close_ota)
+        d=self.devices[self.selected];win=tk.Toplevel(self.root);self.ota_window=win;win.title("OTA升级 · "+d.get("name","设备"));win.geometry("680x375");win.configure(bg="#07111f");win.transient(self.root);win.protocol("WM_DELETE_WINDOW",self.close_ota)
         win.protocol("WM_DELETE_WINDOW",self.close_ota)
-        tk.Label(win,text="远程 OTA 升级",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",16,"bold")).pack(anchor="w",padx=20,pady=(18,4))
+        tk.Label(win,text="OTA参数确认",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",16,"bold")).pack(anchor="w",padx=20,pady=(18,4))
         tk.Label(win,text="网关 SN："+d["sn"],fg="#89a0b8",bg="#07111f").pack(anchor="w",padx=20,pady=(0,12))
         form=tk.Frame(win,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);form.pack(fill="x",padx=18,pady=4)
         self.ota_entries={}
         for i,(key,label) in enumerate((("version","版本号"),("url","固件 URL"),("size","文件大小（字节）"),("crc","CRC32"))):
             tk.Label(form,text=label,fg="#89a0b8",bg="#0d1b2d").grid(row=i,column=0,sticky="w",padx=12,pady=9)
-            ent=tk.Entry(form,bg="#071625",fg="#e7f0fb",relief="flat",width=42);ent.grid(row=i,column=1,sticky="ew",padx=12,pady=9);ent.insert(0,profile.get(key,""));ent.configure(state="readonly");self.ota_entries[key]=ent
+            ent=tk.Entry(form,bg="#071625",fg="#e7f0fb",readonlybackground="#071625",disabledforeground="#e7f0fb",relief="flat",width=42);ent.grid(row=i,column=1,sticky="ew",padx=12,pady=9);ent.insert(0,profile.get(key,""));ent.configure(state="readonly");self.ota_entries[key]=ent
         form.grid_columnconfigure(1,weight=1)
-        self.ota_status=tk.Label(win,text="填写参数后点击开始 OTA",fg="#89a0b8",bg="#07111f");self.ota_status.pack(anchor="w",padx=20,pady=(12,8))
+        self.ota_status=tk.Label(win,text="确认参数无误后点击开始OTA升级网关",fg="#89a0b8",bg="#07111f");self.ota_status.pack(anchor="w",padx=20,pady=(12,8))
         buttons=tk.Frame(win,bg="#07111f");buttons.pack(fill="x",padx=20,pady=8);self.ota_button_bar=buttons
         tk.Button(buttons,text="开始 OTA",command=self.start_ota,bg="#8a4fb3",fg="white",relief="flat",padx=14,pady=7).pack(side="left",padx=(0,8))
+        tk.Button(buttons,text="返回选择固件",command=self.return_to_firmware_manager,bg="#527b9c",fg="white",relief="flat",padx=14,pady=7).pack(side="left",padx=(0,8))
         tk.Button(buttons,text="取消",command=self.close_ota,bg="#38536b",fg="white",relief="flat",padx=14,pady=7).pack(side="left")
+    def return_to_firmware_manager(self):
+        self.close_ota()
+        self.open_ota()
     def start_ota(self):
         if not self.devices or not self.ota_window:return
         values={k:e.get().strip() for k,e in self.ota_entries.items()}
