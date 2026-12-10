@@ -114,26 +114,11 @@ class App:
         profiles.append(profile);self.ota_profile={"profiles":profiles,"last_selected":profile["version"]}
         json.dump(self.ota_profile,open(OTA_CFG,"w",encoding="utf-8"),ensure_ascii=False,indent=2)
     def load_point_tables(self):
-        path=os.path.join(BASE,"extra","Air780_EPM_EHV","data","point_table.lua")
-        tables={}
-        try:text=open(path,encoding="utf-8").read()
-        except:return tables
-        blocks=re.split(r"EPM_TABLES\[(\d+)\]\s*=\s*\{",text)
-        for i in range(1,len(blocks),2):
-            table_id=int(blocks[i]); block=blocks[i+1].split("EPM_TABLES[",1)[0].split("TABLES.EHV",1)[0]
-            tags=[]
-            entries=re.split(r"(?m)^\s{8}\{\s*num\s*=\s*",block)[1:]
-            for entry in entries:
-                tag=re.search(r'tag\s*=\s*"([^"]+)"',entry,re.S)
-                rw=re.search(r'rw\s*=\s*"(r|rw|w)"',entry,re.S)
-                if not tag or not rw:continue
-                tail=entry[entry.find("rw") : entry.find("\n",entry.find("rw"))+1]
-                comment=re.search(r"--\s*(.*)",tail)
-                label=comment.group(1).strip() if comment else tag.group(1)
-                label=label.split("|",1)[0].strip()
-                tags.append((tag.group(1),rw.group(1),label))
-            if tags:tables[table_id]=tags
-        return tables
+        path=os.path.join(BASE,"point_table.json")
+        try:
+            data=json.load(open(path,encoding="utf-8"))
+            return {int(k):[(x.get("tag",""),x.get("rw","r"),x.get("label",x.get("tag",""))) for x in v] for k,v in data.get("tables",{}).items()}
+        except:return {}
     def check_online(self):
         now=time.time(); changed=False
         for d in self.devices:

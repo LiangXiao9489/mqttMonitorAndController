@@ -1,4 +1,5 @@
 extra/
 __pycache__/
 *.json
+!point_table.json
 devices.json

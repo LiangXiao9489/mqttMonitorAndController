@@ -1,0 +1,635 @@
+{
+  "tables": {
+    "1": [
+      {
+        "tag": "something1",
+        "rw": "rw",
+        "label": "something1"
+      },
+      {
+        "tag": "coilDemo",
+        "rw": "rw",
+        "label": "coilDemo"
+      },
+      {
+        "tag": "multiInputReg",
+        "rw": "r",
+        "label": "multiInputReg"
+      },
+      {
+        "tag": "multiHoldingReg",
+        "rw": "rw",
+        "label": "multiHoldingReg"
+      },
+      {
+        "tag": "deviceSn",
+        "rw": "r",
+        "label": "deviceSn"
+      },
+      {
+        "tag": "something2",
+        "rw": "rw",
+        "label": "something2"
+      },
+      {
+        "tag": "something3",
+        "rw": "rw",
+        "label": "something3"
+      },
+      {
+        "tag": "coilDemo2",
+        "rw": "rw",
+        "label": "coilDemo2"
+      },
+      {
+        "tag": "coilDemo3",
+        "rw": "rw",
+        "label": "coilDemo3"
+      },
+      {
+        "tag": "discreteInputA",
+        "rw": "r",
+        "label": "discreteInputA"
+      },
+      {
+        "tag": "discreteInputB",
+        "rw": "r",
+        "label": "discreteInputB"
+      },
+      {
+        "tag": "discreteInputC",
+        "rw": "r",
+        "label": "discreteInputC"
+      },
+      {
+        "tag": "discreteInputD",
+        "rw": "r",
+        "label": "discreteInputD"
+      },
+      {
+        "tag": "测试机组状态",
+        "rw": "r",
+        "label": "测试机组状态"
+      }
+    ],
+    "2": [
+      {
+        "tag": "unit_state",
+        "rw": "r",
+        "label": "机组状态"
+      },
+      {
+        "tag": "cool_set_temp",
+        "rw": "rw",
+        "label": "制冷控制温度"
+      },
+      {
+        "tag": "heat_set_temp",
+        "rw": "rw",
+        "label": "制热控制温度"
+      },
+      {
+        "tag": "ambient_temp",
+        "rw": "r",
+        "label": "环境温度"
+      },
+      {
+        "tag": "outlet_temp",
+        "rw": "r",
+        "label": "出水温度"
+      },
+      {
+        "tag": "return_temp",
+        "rw": "r",
+        "label": "回水温度"
+      },
+      {
+        "tag": "run_mode",
+        "rw": "rw",
+        "label": "设定模式"
+      },
+      {
+        "tag": "defrost_comp_count",
+        "rw": "r",
+        "label": "正在除霜压机数"
+      },
+      {
+        "tag": "water_flow_switch",
+        "rw": "r",
+        "label": "水流开关"
+      },
+      {
+        "tag": "total_run_time",
+        "rw": "r",
+        "label": "机组累计运行时间(h)"
+      },
+      {
+        "tag": "comm_fault",
+        "rw": "r",
+        "label": "通讯故障"
+      },
+      {
+        "tag": "power_on_cmd",
+        "rw": "w",
+        "label": "启动命令"
+      },
+      {
+        "tag": "power_off_cmd",
+        "rw": "w",
+        "label": "停机命令"
+      },
+      {
+        "tag": "reset_cmd",
+        "rw": "w",
+        "label": "复位命令"
+      },
+      {
+        "tag": "module_setting",
+        "rw": "rw",
+        "label": "00# 模块设置"
+      },
+      {
+        "tag": "cool_set_temp_up",
+        "rw": "rw",
+        "label": "cool_set_temp_up"
+      },
+      {
+        "tag": "heat_set_temp_up",
+        "rw": "rw",
+        "label": "heat_set_temp_up"
+      },
+      {
+        "tag": "ambient_temp_up",
+        "rw": "r",
+        "label": "ambient_temp_up"
+      },
+      {
+        "tag": "outlet_temp_up",
+        "rw": "r",
+        "label": "outlet_temp_up"
+      },
+      {
+        "tag": "return_temp_up",
+        "rw": "r",
+        "label": "return_temp_up"
+      }
+    ],
+    "3": [
+      {
+        "tag": "ua",
+        "rw": "r",
+        "label": "A 相电压，×PT×0.1 V"
+      },
+      {
+        "tag": "ub",
+        "rw": "r",
+        "label": "B 相电压，×PT×0.1 V"
+      },
+      {
+        "tag": "uc",
+        "rw": "r",
+        "label": "C 相电压，×PT×0.1 V"
+      },
+      {
+        "tag": "ia",
+        "rw": "r",
+        "label": "A 相电流，×CT×0.001 A"
+      },
+      {
+        "tag": "ib",
+        "rw": "r",
+        "label": "B 相电流，×CT×0.001 A"
+      },
+      {
+        "tag": "ic",
+        "rw": "r",
+        "label": "C 相电流，×CT×0.001 A"
+      },
+      {
+        "tag": "in",
+        "rw": "r",
+        "label": "中性线电流，×CT×0.001 A"
+      },
+      {
+        "tag": "p",
+        "rw": "r",
+        "label": "总有功功率，×PT×CT W（正=用电，负=倒送）"
+      },
+      {
+        "tag": "pa",
+        "rw": "r",
+        "label": "A 相有功功率，×PT×CT W"
+      },
+      {
+        "tag": "pb",
+        "rw": "r",
+        "label": "B 相有功功率，×PT×CT W"
+      },
+      {
+        "tag": "pc",
+        "rw": "r",
+        "label": "C 相有功功率，×PT×CT W"
+      },
+      {
+        "tag": "q",
+        "rw": "r",
+        "label": "总无功功率，×PT×CT var"
+      },
+      {
+        "tag": "qa",
+        "rw": "r",
+        "label": "A 相无功功率，×PT×CT var"
+      },
+      {
+        "tag": "qb",
+        "rw": "r",
+        "label": "B 相无功功率，×PT×CT var"
+      },
+      {
+        "tag": "qc",
+        "rw": "r",
+        "label": "C 相无功功率，×PT×CT var"
+      },
+      {
+        "tag": "s",
+        "rw": "r",
+        "label": "总视在功率，×PT×CT VA"
+      },
+      {
+        "tag": "sa",
+        "rw": "r",
+        "label": "A 相视在功率，×PT×CT VA"
+      },
+      {
+        "tag": "sb",
+        "rw": "r",
+        "label": "B 相视在功率，×PT×CT VA"
+      },
+      {
+        "tag": "sc",
+        "rw": "r",
+        "label": "C 相视在功率，×PT×CT VA"
+      },
+      {
+        "tag": "pf",
+        "rw": "r",
+        "label": "总功率因数，×0.001"
+      },
+      {
+        "tag": "pfa",
+        "rw": "r",
+        "label": "A 相功率因数，×0.001"
+      },
+      {
+        "tag": "pfb",
+        "rw": "r",
+        "label": "B 相功率因数，×0.001"
+      },
+      {
+        "tag": "pfc",
+        "rw": "r",
+        "label": "C 相功率因数，×0.001"
+      },
+      {
+        "tag": "uab",
+        "rw": "r",
+        "label": "AB 线电压，×PT×0.1 V"
+      },
+      {
+        "tag": "ubc",
+        "rw": "r",
+        "label": "BC 线电压，×PT×0.1 V"
+      },
+      {
+        "tag": "uca",
+        "rw": "r",
+        "label": "CA 线电压，×PT×0.1 V"
+      },
+      {
+        "tag": "fa",
+        "rw": "r",
+        "label": "A 相频率，×0.01 Hz"
+      },
+      {
+        "tag": "fb",
+        "rw": "r",
+        "label": "B 相频率，×0.01 Hz"
+      },
+      {
+        "tag": "fc",
+        "rw": "r",
+        "label": "C 相频率，×0.01 Hz"
+      },
+      {
+        "tag": "energy_forward_active",
+        "rw": "r",
+        "label": "energy_forward_active"
+      },
+      {
+        "tag": "energy_reverse_active",
+        "rw": "r",
+        "label": "反向有功总电能 → f32 kWh"
+      },
+      {
+        "tag": "energy_forward_reactive",
+        "rw": "r",
+        "label": "energy_forward_reactive"
+      },
+      {
+        "tag": "energy_reverse_reactive",
+        "rw": "r",
+        "label": "反向无功总电能，×0.01×PT×CT kvarh（仅采集）"
+      },
+      {
+        "tag": "pt",
+        "rw": "r",
+        "label": "电压倍率 PT"
+      },
+      {
+        "tag": "ct",
+        "rw": "r",
+        "label": "电流倍率 CT"
+      },
+      {
+        "tag": "p_forward",
+        "rw": "r",
+        "label": "p_forward"
+      },
+      {
+        "tag": "p_reverse",
+        "rw": "r",
+        "label": "p_reverse"
+      }
+    ],
+    "4": [
+      {
+        "tag": "flow",
+        "rw": "r",
+        "label": "瞬时流量 → 上位机\"瞬时流量\""
+      },
+      {
+        "tag": "heat_flow",
+        "rw": "r",
+        "label": "瞬时热流量 → 上位机\"瞬时热量\""
+      },
+      {
+        "tag": "velocity",
+        "rw": "r",
+        "label": "流体速度（仅采集，不上行）"
+      },
+      {
+        "tag": "sound_speed",
+        "rw": "r",
+        "label": "测量流体声速（仅采集，不上行）"
+      },
+      {
+        "tag": "flow_pos",
+        "rw": "r",
+        "label": "正累积流量（整数，仅采集）"
+      },
+      {
+        "tag": "flow_pos_frac",
+        "rw": "r",
+        "label": "正累积流量（小数，仅采集）"
+      },
+      {
+        "tag": "flow_neg",
+        "rw": "r",
+        "label": "负累积流量（整数，仅采集）"
+      },
+      {
+        "tag": "flow_neg_frac",
+        "rw": "r",
+        "label": "负累积流量（小数，仅采集）"
+      },
+      {
+        "tag": "heat_pos",
+        "rw": "r",
+        "label": "正累积热量（整数，仅采集）"
+      },
+      {
+        "tag": "heat_pos_frac",
+        "rw": "r",
+        "label": "正累积热量（小数，仅采集）"
+      },
+      {
+        "tag": "heat_neg",
+        "rw": "r",
+        "label": "负累积热量（整数，仅采集）"
+      },
+      {
+        "tag": "heat_neg_frac",
+        "rw": "r",
+        "label": "负累积热量（小数，仅采集）"
+      },
+      {
+        "tag": "flow_net",
+        "rw": "r",
+        "label": "净累积流量（整数）→ 上位机\"累计流量\""
+      },
+      {
+        "tag": "flow_net_frac",
+        "rw": "r",
+        "label": "净累积流量（小数，仅采集）"
+      },
+      {
+        "tag": "heat_net",
+        "rw": "r",
+        "label": "净累积热量（整数）→ 上位机\"累计热量\""
+      },
+      {
+        "tag": "heat_net_frac",
+        "rw": "r",
+        "label": "净累积热量（小数，仅采集）"
+      },
+      {
+        "tag": "temp_supply",
+        "rw": "r",
+        "label": "温度1/供水温度 → 上位机\"供水温度\""
+      },
+      {
+        "tag": "temp_return",
+        "rw": "r",
+        "label": "温度2/回水温度 → 上位机\"回水温度\""
+      }
+    ],
+    "5": [
+      {
+        "tag": "energy_forward_active",
+        "rw": "r",
+        "label": "正向有功电能 → 偏移0"
+      },
+      {
+        "tag": "energy_reverse_active",
+        "rw": "r",
+        "label": "反向有功电能 → 偏移2"
+      },
+      {
+        "tag": "p",
+        "rw": "r",
+        "label": "总有功功率(有符号)，采集源点"
+      },
+      {
+        "tag": "p_forward",
+        "rw": "r",
+        "label": "正向有功功率 → 偏移4"
+      },
+      {
+        "tag": "p_reverse",
+        "rw": "r",
+        "label": "反向有功功率 → 偏移6"
+      },
+      {
+        "tag": "energy_combine_active",
+        "rw": "r",
+        "label": "当前组合有功总电能"
+      },
+      {
+        "tag": "energy_reactive",
+        "rw": "r",
+        "label": "当前无功总电能"
+      },
+      {
+        "tag": "ua",
+        "rw": "r",
+        "label": "A 相电压"
+      },
+      {
+        "tag": "ub",
+        "rw": "r",
+        "label": "B 相电压"
+      },
+      {
+        "tag": "uc",
+        "rw": "r",
+        "label": "C 相电压"
+      },
+      {
+        "tag": "ia",
+        "rw": "r",
+        "label": "A 相电流"
+      },
+      {
+        "tag": "ib",
+        "rw": "r",
+        "label": "B 相电流"
+      },
+      {
+        "tag": "ic",
+        "rw": "r",
+        "label": "C 相电流"
+      },
+      {
+        "tag": "pa",
+        "rw": "r",
+        "label": "A 相瞬时有功功率"
+      },
+      {
+        "tag": "pb",
+        "rw": "r",
+        "label": "B 相瞬时有功功率"
+      },
+      {
+        "tag": "pc",
+        "rw": "r",
+        "label": "C 相瞬时有功功率"
+      },
+      {
+        "tag": "qa",
+        "rw": "r",
+        "label": "A 相瞬时无功功率"
+      },
+      {
+        "tag": "qb",
+        "rw": "r",
+        "label": "B 相瞬时无功功率"
+      },
+      {
+        "tag": "qc",
+        "rw": "r",
+        "label": "C 相瞬时无功功率"
+      },
+      {
+        "tag": "q",
+        "rw": "r",
+        "label": "总瞬时无功功率"
+      },
+      {
+        "tag": "sa",
+        "rw": "r",
+        "label": "A 相瞬时视在功率"
+      },
+      {
+        "tag": "sb",
+        "rw": "r",
+        "label": "B 相瞬时视在功率"
+      },
+      {
+        "tag": "sc",
+        "rw": "r",
+        "label": "C 相瞬时视在功率"
+      },
+      {
+        "tag": "s",
+        "rw": "r",
+        "label": "总瞬时视在功率"
+      },
+      {
+        "tag": "pfa",
+        "rw": "r",
+        "label": "A 相功率因数"
+      },
+      {
+        "tag": "pfb",
+        "rw": "r",
+        "label": "B 相功率因数"
+      },
+      {
+        "tag": "pfc",
+        "rw": "r",
+        "label": "C 相功率因数"
+      },
+      {
+        "tag": "pf",
+        "rw": "r",
+        "label": "总功率因数"
+      },
+      {
+        "tag": "freq",
+        "rw": "r",
+        "label": "频率"
+      },
+      {
+        "tag": "comm_baudrate",
+        "rw": "r",
+        "label": "通信波特率(0=1200/1=2400/2=4800/3=9600)"
+      },
+      {
+        "tag": "screen_time",
+        "rw": "r",
+        "label": "屏显时间(2~29s)"
+      },
+      {
+        "tag": "comm_addr",
+        "rw": "r",
+        "label": "通讯地址(1~247)"
+      },
+      {
+        "tag": "meter_const",
+        "rw": "r",
+        "label": "电表常数"
+      },
+      {
+        "tag": "meter_status",
+        "rw": "r",
+        "label": "电表状态字"
+      },
+      {
+        "tag": "max_demand",
+        "rw": "r",
+        "label": "有功功率最大需量"
+      }
+    ]
+  }
+}
+
