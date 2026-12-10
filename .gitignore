@@ -1,3 +1,4 @@
 extra/
+__pycache__/
 *.json
 devices.json
