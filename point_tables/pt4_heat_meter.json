@@ -1,97 +1,37 @@
 {
   "table_id": 4,
   "name": "热量表",
-  "version": "legacy",
+  "version": "EPM_heat_meter_2.0.0",
   "points": [
     {
       "tag": "flow",
       "rw": "r",
-      "label": "瞬时流量 → 上位机\"瞬时流量\""
+      "label": "瞬时流量"
     },
     {
       "tag": "heat_flow",
       "rw": "r",
-      "label": "瞬时热流量 → 上位机\"瞬时热量\""
-    },
-    {
-      "tag": "velocity",
-      "rw": "r",
-      "label": "流体速度（仅采集，不上行）"
-    },
-    {
-      "tag": "sound_speed",
-      "rw": "r",
-      "label": "测量流体声速（仅采集，不上行）"
-    },
-    {
-      "tag": "flow_pos",
-      "rw": "r",
-      "label": "正累积流量（整数，仅采集）"
-    },
-    {
-      "tag": "flow_pos_frac",
-      "rw": "r",
-      "label": "正累积流量（小数，仅采集）"
-    },
-    {
-      "tag": "flow_neg",
-      "rw": "r",
-      "label": "负累积流量（整数，仅采集）"
-    },
-    {
-      "tag": "flow_neg_frac",
-      "rw": "r",
-      "label": "负累积流量（小数，仅采集）"
-    },
-    {
-      "tag": "heat_pos",
-      "rw": "r",
-      "label": "正累积热量（整数，仅采集）"
-    },
-    {
-      "tag": "heat_pos_frac",
-      "rw": "r",
-      "label": "正累积热量（小数，仅采集）"
-    },
-    {
-      "tag": "heat_neg",
-      "rw": "r",
-      "label": "负累积热量（整数，仅采集）"
-    },
-    {
-      "tag": "heat_neg_frac",
-      "rw": "r",
-      "label": "负累积热量（小数，仅采集）"
+      "label": "瞬时热量"
     },
     {
       "tag": "flow_net",
       "rw": "r",
-      "label": "净累积流量（整数）→ 上位机\"累计流量\""
-    },
-    {
-      "tag": "flow_net_frac",
-      "rw": "r",
-      "label": "净累积流量（小数，仅采集）"
+      "label": "累计流量"
     },
     {
       "tag": "heat_net",
       "rw": "r",
-      "label": "净累积热量（整数）→ 上位机\"累计热量\""
-    },
-    {
-      "tag": "heat_net_frac",
-      "rw": "r",
-      "label": "净累积热量（小数，仅采集）"
+      "label": "累计热量"
     },
     {
       "tag": "temp_supply",
       "rw": "r",
-      "label": "温度1/供水温度 → 上位机\"供水温度\""
+      "label": "供水温度"
     },
     {
       "tag": "temp_return",
       "rw": "r",
-      "label": "温度2/回水温度 → 上位机\"回水温度\""
+      "label": "回水温度"
     }
   ]
 }

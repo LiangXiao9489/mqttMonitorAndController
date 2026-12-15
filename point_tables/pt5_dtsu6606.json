@@ -1,182 +1,32 @@
 {
   "table_id": 5,
   "name": "德力西电表",
-  "version": "legacy",
+  "version": "EPM_dtsu6606csp_2.0.0",
   "points": [
     {
       "tag": "energy_forward_active",
       "rw": "r",
-      "label": "正向有功电能 → 偏移0"
+      "label": "正向有功电能"
     },
     {
       "tag": "energy_reverse_active",
       "rw": "r",
-      "label": "反向有功电能 → 偏移2"
+      "label": "反向有功电能"
     },
     {
       "tag": "p",
       "rw": "r",
-      "label": "总有功功率(有符号)，采集源点"
+      "label": "总有功功率"
     },
     {
       "tag": "p_forward",
       "rw": "r",
-      "label": "正向有功功率 → 偏移4"
+      "label": "正向有功功率"
     },
     {
       "tag": "p_reverse",
       "rw": "r",
-      "label": "反向有功功率 → 偏移6"
-    },
-    {
-      "tag": "energy_combine_active",
-      "rw": "r",
-      "label": "当前组合有功总电能"
-    },
-    {
-      "tag": "energy_reactive",
-      "rw": "r",
-      "label": "当前无功总电能"
-    },
-    {
-      "tag": "ua",
-      "rw": "r",
-      "label": "A 相电压"
-    },
-    {
-      "tag": "ub",
-      "rw": "r",
-      "label": "B 相电压"
-    },
-    {
-      "tag": "uc",
-      "rw": "r",
-      "label": "C 相电压"
-    },
-    {
-      "tag": "ia",
-      "rw": "r",
-      "label": "A 相电流"
-    },
-    {
-      "tag": "ib",
-      "rw": "r",
-      "label": "B 相电流"
-    },
-    {
-      "tag": "ic",
-      "rw": "r",
-      "label": "C 相电流"
-    },
-    {
-      "tag": "pa",
-      "rw": "r",
-      "label": "A 相瞬时有功功率"
-    },
-    {
-      "tag": "pb",
-      "rw": "r",
-      "label": "B 相瞬时有功功率"
-    },
-    {
-      "tag": "pc",
-      "rw": "r",
-      "label": "C 相瞬时有功功率"
-    },
-    {
-      "tag": "qa",
-      "rw": "r",
-      "label": "A 相瞬时无功功率"
-    },
-    {
-      "tag": "qb",
-      "rw": "r",
-      "label": "B 相瞬时无功功率"
-    },
-    {
-      "tag": "qc",
-      "rw": "r",
-      "label": "C 相瞬时无功功率"
-    },
-    {
-      "tag": "q",
-      "rw": "r",
-      "label": "总瞬时无功功率"
-    },
-    {
-      "tag": "sa",
-      "rw": "r",
-      "label": "A 相瞬时视在功率"
-    },
-    {
-      "tag": "sb",
-      "rw": "r",
-      "label": "B 相瞬时视在功率"
-    },
-    {
-      "tag": "sc",
-      "rw": "r",
-      "label": "C 相瞬时视在功率"
-    },
-    {
-      "tag": "s",
-      "rw": "r",
-      "label": "总瞬时视在功率"
-    },
-    {
-      "tag": "pfa",
-      "rw": "r",
-      "label": "A 相功率因数"
-    },
-    {
-      "tag": "pfb",
-      "rw": "r",
-      "label": "B 相功率因数"
-    },
-    {
-      "tag": "pfc",
-      "rw": "r",
-      "label": "C 相功率因数"
-    },
-    {
-      "tag": "pf",
-      "rw": "r",
-      "label": "总功率因数"
-    },
-    {
-      "tag": "freq",
-      "rw": "r",
-      "label": "频率"
-    },
-    {
-      "tag": "comm_baudrate",
-      "rw": "r",
-      "label": "通信波特率(0=1200/1=2400/2=4800/3=9600)"
-    },
-    {
-      "tag": "screen_time",
-      "rw": "r",
-      "label": "屏显时间(2~29s)"
-    },
-    {
-      "tag": "comm_addr",
-      "rw": "r",
-      "label": "通讯地址(1~247)"
-    },
-    {
-      "tag": "meter_const",
-      "rw": "r",
-      "label": "电表常数"
-    },
-    {
-      "tag": "meter_status",
-      "rw": "r",
-      "label": "电表状态字"
-    },
-    {
-      "tag": "max_demand",
-      "rw": "r",
-      "label": "有功功率最大需量"
+      "label": "反向有功功率"
     }
   ]
 }

@@ -437,12 +437,15 @@ class App:
                      fg="#89a0b8", bg="#07111f").pack(anchor="w", pady=8)
         for tag,rw,label in order:
             item=points.get(tag,{}) if isinstance(points.get(tag,{}),dict) else {"v":points.get(tag,"—")}
+            if rw == "w" and tag in self.table_metadata[table_id].get("unpolled", []):
+                item = {}
             card=tk.Frame(self.points_frame,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1);card.pack(fill="x",pady=4)
             tk.Label(card,text=tag if fallback else f"{label}（{tag}）",fg="#e7f0fb",bg="#10243a",font=("Segoe UI",10,"bold"),width=28,anchor="w").pack(side="left",padx=(14,8),pady=12)
             tk.Label(card,text="值",fg="#89a0b8",bg="#10243a").pack(side="left",padx=(8,3));tk.Label(card,text=str(item.get("v","—")),fg="#e7f0fb",bg="#10243a",font=("Segoe UI",13,"bold"),width=16,anchor="w").pack(side="left")
             tk.Label(card,text="q="+str(item.get("q","—")),fg="#54d6ff",bg="#10243a",width=8,anchor="w").pack(side="left");tk.Label(card,text="t="+str(item.get("t","—")),fg="#89a0b8",bg="#10243a",width=18,anchor="w").pack(side="left")
             writable=rw in ("rw","w")
-            tk.Label(card,text="可写" if writable else "只读",fg="#4fe0a2" if writable else "#89a0b8",bg="#10243a",font=("Segoe UI",9,"bold"),width=8).pack(side="left")
+            access={"w":"只写","rw":"可写","r":"只读"}[rw]
+            tk.Label(card,text=access,fg="#4fe0a2" if writable else "#89a0b8",bg="#10243a",font=("Segoe UI",9,"bold"),width=8).pack(side="left")
             if writable:
                 ent=tk.Entry(card,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=14);ent.pack(side="left",padx=6);ent.insert(0,str(item.get("v","")))
                 tk.Button(card,text="写入",command=lambda t=tag,e=ent:self.write_point(sn,t,e.get()),bg="#266fbd",fg="white",relief="flat",padx=10).pack(side="left",padx=4)
@@ -456,10 +459,34 @@ class App:
         mid=int(time.time()*1000)%100000000;key=(sn,"device",str(mid));self.pending_writes[key]=("device",tag);self.root.after(10000,lambda:self.write_timeout(key,tag))
         try:self.mqtt.publish(sn,"s",{"t":"set","d":{MQTT_DEVICE_ID:{tag:value,"mid":mid}}})
         except Exception as e:messagebox.showerror("写入失败",str(e))
+    def current_target(self):
+        if self.selected_dev is None:
+            return next(((d,d["sn"]) for d in self.devices if d["sn"]==self.selected_sn),None)
+
+    def valid_target(self,target):
+        gateway,sn=target
+        if gateway.get("sn")==sn and any(d is gateway for d in self.devices):
+            return True
+        messagebox.showwarning("操作已停止",f"网关 {sn} 已删除或更换 SN，请关闭窗口后重新选择。")
+        return False
+
+    def confirm_target(self,target,parent,action):
+        if not self.valid_target(target):return False
+        gateway,sn=target
+        if self.selected_sn==sn:return True
+        current=next((d for d in self.devices if d["sn"]==self.selected_sn),None)
+        viewing=f"{current['name']}（SN {current['sn']}）" if current else "未选择网关"
+        prompt=(f"主界面当前显示：{viewing}\n"
+                f"此窗口绑定的网关：{gateway['name']}（SN {sn}）\n\n"
+                f"确定继续对 {gateway['name']} 执行{action}吗？")
+        return messagebox.askokcancel("操作目标与当前选择不一致",prompt,parent=parent,
+                                      default="cancel",icon="warning") and self.valid_target(target)
+
     def write_gateway(self):
-        if not self.devices:return
-        entries=getattr(self,"config_entries",None) or self.gateway_entries
-        d=self.devices[self.selected]; values={k:self.normalize_value(e.get()) for k,e in entries.items() if e.get()!=""}
+        entries=getattr(self,"config_entries",None)
+        if not entries or not self.confirm_target(self.config_target,self.config_window,"参数写入"):return
+        d,sn=self.config_target
+        values={k:self.normalize_value(e.get()) for k,e in entries.items() if e.get()!=""}
         mid=int(time.time()*1000)%100000000;values["mid"]=mid;key=(d["sn"],"gateway",str(mid));self.pending_writes[key]=( "gateway","网关参数");self.root.after(10000,lambda:self.write_timeout(key,"网关参数"))
         try:
             self.mqtt.publish(d["sn"],"s2",{"t":"set","d":{d["sn"]:values}})
@@ -469,10 +496,14 @@ class App:
                 self.config_window=None
         except Exception as e:messagebox.showerror("写入失败",str(e))
     def open_gateway_config(self):
-        if not self.devices or self.selected_dev is not None:return
+        target=self.current_target()
+        if not target:return
         if getattr(self,"config_window",None) is not None and self.config_window.winfo_exists():
+            if self.config_target[1]!=target[1]:
+                messagebox.showinfo("配置窗口已打开",f"当前窗口仍对应网关 {self.config_target[1]}，请先关闭该窗口。")
             self.config_window.lift();return
-        d=self.devices[self.selected]
+        self.config_target=target
+        d,sn=target
         win=tk.Toplevel(self.root);self.config_window=win;win.title("网关配置 · "+d.get("name","设备"));win.geometry("760x650");win.configure(bg="#07111f");win.transient(self.root)
         win.protocol("WM_DELETE_WINDOW",lambda:(setattr(self,"config_entries",None),win.destroy()))
         tk.Label(win,text="网关配置参数",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",16,"bold")).pack(anchor="w",padx=18,pady=(16,2))
@@ -491,19 +522,29 @@ class App:
         tk.Button(buttons,text="写入网关参数",command=self.write_gateway,bg="#266fbd",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
         tk.Button(buttons,text="取消",command=lambda:(setattr(self,"config_entries",None),win.destroy()),bg="#38536b",fg="white",relief="flat",padx=12,pady=7).pack(side="left")
     def gateway_action(self,action):
-        if not self.devices:return
+        target=self.current_target()
+        if not target:return
+        d,sn=target
         title="远程重启" if action=="reboot" else "恢复出厂设置"
-        if not messagebox.askyesno("确认操作",f"确定要执行“{title}”吗？"):return
-        d=self.devices[self.selected];mid=int(time.time()*1000)%100000000
-        try:self.mqtt.publish(d["sn"],"s2",{"t":"set","d":{d["sn"]:{"sys_action":action,"mid":mid}}})
+        if not messagebox.askyesno("确认操作",f"确定要对网关 {d['name']}（SN {sn}）执行“{title}”吗？"):return
+        if not self.valid_target(target):return
+        mid=int(time.time()*1000)%100000000
+        try:self.mqtt.publish(sn,"s2",{"t":"set","d":{sn:{"sys_action":action,"mid":mid}}})
         except Exception as e:messagebox.showerror("操作失败",str(e))
-    def open_ota(self):
-        if not self.devices or self.selected_dev is not None:return
-        if getattr(self,"firmware_manager",None) is not None and self.firmware_manager.winfo_exists():self.firmware_manager.lift();return
-        d=self.devices[self.selected];win=tk.Toplevel(self.root);self.firmware_manager=win;win.title("固件版本管理器 · "+d.get("name","设备"));win.geometry("960x590");win.configure(bg="#07111f");win.transient(self.root)
+    def open_ota(self,target=None):
+        target=target or self.current_target()
+        if not target or not self.valid_target(target):return
+        for window in (self.ota_window,getattr(self,"firmware_manager",None)):
+            if window is not None and window.winfo_exists():
+                if self.ota_target[1]!=target[1]:
+                    messagebox.showinfo("OTA 窗口已打开",f"当前窗口仍对应网关 {self.ota_target[1]}，请先关闭该窗口。")
+                window.lift();return
+        self.ota_target=target
+        d,sn=target
+        win=tk.Toplevel(self.root);self.firmware_manager=win;win.title("固件版本管理器 · "+d.get("name","设备"));win.geometry("960x590");win.configure(bg="#07111f");win.transient(self.root)
         win.protocol("WM_DELETE_WINDOW",win.destroy)
         tk.Label(win,text="固件版本管理器",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",16,"bold")).pack(anchor="w",padx=20,pady=(18,4))
-        tk.Label(win,text="选择已保存的固件版本，或添加新的固件信息",fg="#89a0b8",bg="#07111f").pack(anchor="w",padx=20,pady=(0,12))
+        tk.Label(win,text=f"网关 SN：{sn}  ·  选择已保存的固件版本，或添加新的固件信息",fg="#89a0b8",bg="#07111f").pack(anchor="w",padx=20,pady=(0,12))
         cols=("version","size","crc","url");tree=ttk.Treeview(win,columns=cols,show="headings",height=11);self.ota_profiles_tree=tree
         for col,text,width in (("version","版本号",100),("size","文件大小",100),("crc","CRC32",110),("url","固件 URL",390)):
             tree.heading(col,text=text);tree.column(col,width=width,anchor="w")
@@ -555,11 +596,13 @@ class App:
         bar=tk.Frame(win,bg="#07111f");bar.pack(fill="x",padx=18);tk.Button(bar,text="保存修改",command=save_edit,bg="#266fbd",fg="white",relief="flat",padx=14,pady=7).pack(side="left");tk.Button(bar,text="返回",command=win.destroy,bg="#38536b",fg="white",relief="flat",padx=14,pady=7).pack(side="left",padx=8)
     def save_ota_file(self):json.dump(self.ota_profile,open(OTA_CFG,"w",encoding="utf-8"),ensure_ascii=False,indent=2)
     def select_ota_profile(self):
+        if not self.valid_target(self.ota_target):return
         s=self.ota_profiles_tree.selection()
         if not s:return messagebox.showinfo("提示","请先选择一个固件版本。",parent=self.firmware_manager)
         version=self.ota_profiles_tree.item(s[0],"values")[0];profile=next(p for p in self.ota_profile.get("profiles",[]) if p.get("version")==version);self.ota_profile["last_selected"]=version;self.save_ota_file();self.firmware_manager.destroy();self.firmware_manager=None;self.open_ota_form(profile)
     def open_ota_form(self,profile):
-        d=self.devices[self.selected];win=tk.Toplevel(self.root);self.ota_window=win;win.title("OTA升级 · "+d.get("name","设备"));win.geometry("680x375");win.configure(bg="#07111f");win.transient(self.root);win.protocol("WM_DELETE_WINDOW",self.close_ota)
+        d,sn=self.ota_target
+        win=tk.Toplevel(self.root);self.ota_window=win;win.title("OTA升级 · "+d.get("name","设备"));win.geometry("680x375");win.configure(bg="#07111f");win.transient(self.root)
         win.protocol("WM_DELETE_WINDOW",self.close_ota)
         tk.Label(win,text="OTA参数确认",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",16,"bold")).pack(anchor="w",padx=20,pady=(18,4))
         tk.Label(win,text="网关 SN："+d["sn"],fg="#89a0b8",bg="#07111f").pack(anchor="w",padx=20,pady=(0,12))
@@ -575,22 +618,24 @@ class App:
         tk.Button(buttons,text="返回选择固件",command=self.return_to_firmware_manager,bg="#527b9c",fg="white",relief="flat",padx=14,pady=7).pack(side="left",padx=(0,8))
         tk.Button(buttons,text="取消",command=self.close_ota,bg="#38536b",fg="white",relief="flat",padx=14,pady=7).pack(side="left")
     def return_to_firmware_manager(self):
+        if self.ota_mid is not None:return
         self.close_ota()
-        self.open_ota()
+        self.open_ota(self.ota_target)
     def start_ota(self):
-        if not self.devices or not self.ota_window:return
+        if not self.ota_window or self.ota_mid is not None:return
+        if not self.confirm_target(self.ota_target,self.ota_window,"OTA 升级"):return
         values={k:e.get().strip() for k,e in self.ota_entries.items()}
         if not all(values.values()):return messagebox.showwarning("参数不完整","请填写 URL、文件大小和 CRC32。",parent=self.ota_window)
         try:int(values["size"])
         except ValueError:return messagebox.showwarning("参数错误","文件大小必须是整数。",parent=self.ota_window)
-        d=self.devices[self.selected];self.ota_mid=int(time.time()*1000)%100000000;self.ota_download_ok=False;self.ota_verify_ok=False
-        self.ota_sn = d["sn"]
+        d,self.ota_sn=self.ota_target
+        self.ota_mid=int(time.time()*1000)%100000000;self.ota_download_ok=False;self.ota_verify_ok=False
         self.save_ota_profile(values)
         self.ota_status.configure(text="正在 OTA %s 网关，请稍等…"%d["sn"],fg="#ffc857")
         for w in self.ota_window.winfo_children():
             if isinstance(w,tk.Frame):
                 for child in w.winfo_children():
-                    if isinstance(child,tk.Button) and child.cget("text")=="开始 OTA":child.configure(state="disabled")
+                    if isinstance(child,tk.Button) and child.cget("text") in ("开始 OTA","返回选择固件"):child.configure(state="disabled")
         payload={k:values[k] for k in ("url","size","crc")};payload["mid"]=self.ota_mid
         try:
             self.mqtt.publish(d["sn"],"s2",{"t":"ota","d":{d["sn"]:payload}})

@@ -1,0 +1,18 @@
+{
+  "table_id": 7,
+  "name": "日业 CM530H 变频器",
+  "unpolled": ["freq_sp"],
+  "version": "EPM_cm530h_1.0.0",
+  "points": [
+    {
+      "tag": "freq_fb",
+      "rw": "r",
+      "label": "频率反馈 0.01Hz"
+    },
+    {
+      "tag": "freq_sp",
+      "rw": "w",
+      "label": "频率给定 0.01Hz"
+    }
+  ]
+}
