@@ -170,9 +170,7 @@ class App:
             if d.get("online") and d.get("last_seen") and now-d["last_seen"]>timeout:
                 d["online"]=False;changed=True
         if changed:
-            self.refresh()
-            if self.selected<len(self.devices) and not self.devices[self.selected].get("online"):
-                self.selected_dev=None;self.tree.selection_set("g:"+str(self.selected));self.select()
+            self.refresh_live_view()
         self.root.after(5000,self.check_online)
     def normalize_value(self,value):
         if isinstance(value,bool):return "1" if value else "0"
@@ -215,7 +213,7 @@ class App:
             ("基本信息",[("ICCID","iccid"),("固件","fw"),("IP","ip"),("CSQ","csq"),("IMEI","imei"),("运行秒数","uptime_s")]),
             ("U1 下行参数",[("波特率","u1_baudrate"),("数据位","u1_databits"),("停止位","u1_stopbits"),("校验","u1_parity")]),
             ("U2 上行参数",[("波特率","u2_baudrate"),("数据位","u2_databits"),("停止位","u2_stopbits"),("校验","u2_parity")]),
-            ("协议转换 / 站点配置",[("当前点表编号","point_table_id"),("网关对上位机地址","up_slave_addr"),("从机号","meter_index")]),
+            ("协议转换 / 站点配置",[("当前点表编号","point_table_id"),("网关对上位机地址","up_slave_addr"),("同类设备序号","meter_index")]),
             ("上报策略",[("当前上报间隔","upload_interval_min"),("当前变化检测","change_check_sec"),("当前定时上报","report_real_enable"),("当前变化上报","report_change_enable"),("当前写穿透","write_through_en")]),
             ("运行状态",[("需要重启","sys_need_reboot"),("最近一次错误","sys_last_error")])]
         self.info.grid_columnconfigure(0,weight=1);self.info.grid_columnconfigure(1,weight=1)
@@ -230,7 +228,7 @@ class App:
         self.gateway_entries={}
         editor_groups=[
             ("上报策略",[("upload_interval_min","上报间隔"),("change_check_sec","变化检测"),("report_real_enable","定时上报"),("report_change_enable","变化上报"),("write_through_en","写穿透")]),
-            ("协议转换 / 站点配置",[("point_table_id","点表编号"),("up_slave_addr","网关对上位机地址"),("meter_index","从机号")]),
+            ("协议转换 / 站点配置",[("point_table_id","点表编号"),("up_slave_addr","网关对上位机地址"),("meter_index","同类设备序号")]),
             ("U1 下行参数",[("u1_baudrate","波特率"),("u1_databits","数据位"),("u1_stopbits","停止位"),("u1_parity","校验")]),
             ("U2 上行参数",[("u2_baudrate","波特率"),("u2_databits","数据位"),("u2_stopbits","停止位"),("u2_parity","校验")])]
         self.gateway_editor.grid_columnconfigure(0,weight=1);self.gateway_editor.grid_columnconfigure(1,weight=1)
@@ -287,23 +285,44 @@ class App:
             elif "连接失败" in b:self.status.configure(text="● 正在连接 MQTT 服务器",fg="#ffc857")
     def clear_log(self):
         self.log.delete("1.0","end");self.log_has_entries=False
+    def device_table(self, d):
+        if not d.get("online"):
+            return None
+        try:
+            number = int(str(d.get("point_table_id", "")))
+        except ValueError:
+            return None
+        return number if number != 9999 and number in self.point_tables else None
+
+    def device_name(self, d, number):
+        name = self.table_metadata[number]["name"]
+        return name + " " + str(d.get("meter_index") or "—")
+
     def refresh(self):
         for x in self.tree.get_children():self.tree.delete(x)
         for i,d in enumerate(self.devices):
             gid="g:"+str(i); self.tree.insert("", "end",iid=gid,values=("网关 · "+d.get("name",""),d["sn"],"在线" if d.get("online") else "离线"),tags=("online" if d.get("online") else "offline",),open=True)
-            if not d.get("online"): continue
-            if str(d.get("point_table_id",""))=="9999": continue
-            if MQTT_DEVICE_ID in d.get("attached", {}):
-                dev_id = MQTT_DEVICE_ID
-                table_id=int(d.get("point_table_id") or 1); point_count=len(self.point_tables.get(table_id,[]))
-                meter_index=str(d.get("meter_index") or "—"); up_slave=str(d.get("up_slave_addr") or "—")
-                self.tree.insert(gid,"end",iid=f"d:{i}:{dev_id}",values=("  └ 设备 "+meter_index,"上位机对网关地址="+up_slave,str(point_count)+" 点"))
+            number = self.device_table(d)
+            if number is None:
+                continue
+            name = self.device_name(d, number)
+            address = str(d.get("up_slave_addr") or "—")
+            count = len(self.point_tables[number])
+            self.tree.insert(gid, "end", iid=f"d:{i}:{MQTT_DEVICE_ID}",
+                             values=("  └ " + name, "上位机对网关地址=" + address, f"{count} 点"))
     def select(self,e=None):
         s=self.tree.selection()
         if not s:return
         ident=s[0].split(":"); self.selected=int(ident[1]); d=self.devices[self.selected]; self.selected_dev=ident[2] if ident[0]=="d" else None
+        number = self.device_table(d)
+        if number is None:
+            self.selected_dev = None
         if self.selected_dev is None:
-            self.title.configure(text="网关 · "+d.get("name","设备"));self.meta.configure(text=d["sn"]+"  ·  网关自身参数")
+            self.title.configure(text="网关 · "+d.get("name","设备"))
+            detail = "网关自身参数"
+            if d.get("online") and number is None and str(d.get("point_table_id") or "") not in ("", "9999"):
+                detail += f"  ·  未安装或无效的点表 {d['point_table_id']}"
+            self.meta.configure(text=d["sn"]+"  ·  "+detail)
             self.config_button.pack(side="right",padx=(8,18))
             self.info.pack_forget();self.gateway_toolbar.pack_forget()
             self.gateway_toolbar.pack(fill="x",pady=(0,8))
@@ -322,7 +341,8 @@ class App:
             for tag,ent in self.gateway_entries.items():ent.delete(0,"end");ent.insert(0,str(d.get(tag,"")) if d.get("online") else "")
         else:
             dev=d.get("attached",{}).get(self.selected_dev,{})
-            self.title.configure(text="挂载设备 · dev_id "+self.selected_dev);self.meta.configure(text=d["sn"]+"  ·  点位数量 "+str(len(dev.get("points",{}))))
+            self.title.configure(text="挂载设备 · " + self.device_name(d, number))
+            self.meta.configure(text=d["sn"]+"  ·  点位数量 "+str(len(self.point_tables[number])))
             self.info.pack_forget()
             self.gateway_editor.pack_forget()
             self.gateway_actions.pack_forget()
@@ -348,7 +368,7 @@ class App:
         if dev_id is None:
             tk.Label(self.points_frame,text="选择左侧的挂载设备查看点位卡片",fg="#89a0b8",bg="#07111f").pack(anchor="w")
             return
-        table_id=int(self.devices[self.selected].get("point_table_id") or 1) if self.selected<len(self.devices) else 1
+        table_id = self.device_table(self.devices[self.selected])
         order=list(self.point_tables.get(table_id,[]))
         for tag,rw,label in order:
             item=points.get(tag,{}) if isinstance(points.get(tag,{}),dict) else {"v":points.get(tag,"—")}
@@ -389,7 +409,7 @@ class App:
         tk.Label(win,text=d["sn"]+"  ·  修改后点击写入网关参数",fg="#89a0b8",bg="#07111f").pack(anchor="w",padx=18,pady=(0,10))
         area=tk.Frame(win,bg="#07111f");area.pack(fill="both",expand=True,padx=12)
         self.config_entries={}
-        groups=[("上报策略",[("upload_interval_min","上报间隔"),("change_check_sec","变化检测"),("report_real_enable","定时上报"),("report_change_enable","变化上报"),("write_through_en","写穿透")]),("协议转换 / 站点配置",[("point_table_id","点表编号"),("up_slave_addr","网关对上位机地址"),("meter_index","从机号")]),("U1 下行参数",[("u1_baudrate","波特率"),("u1_databits","数据位"),("u1_stopbits","停止位"),("u1_parity","校验")]),("U2 上行参数",[("u2_baudrate","波特率"),("u2_databits","数据位"),("u2_stopbits","停止位"),("u2_parity","校验")])]
+        groups=[("上报策略",[("upload_interval_min","上报间隔"),("change_check_sec","变化检测"),("report_real_enable","定时上报"),("report_change_enable","变化上报"),("write_through_en","写穿透")]),("协议转换 / 站点配置",[("point_table_id","点表编号"),("up_slave_addr","网关对上位机地址"),("meter_index","同类设备序号")]),("U1 下行参数",[("u1_baudrate","波特率"),("u1_databits","数据位"),("u1_stopbits","停止位"),("u1_parity","校验")]),("U2 上行参数",[("u2_baudrate","波特率"),("u2_databits","数据位"),("u2_stopbits","停止位"),("u2_parity","校验")])]
         for gi,(group,items) in enumerate(groups):
             section=tk.LabelFrame(area,text=group,fg="#54d6ff",bg="#0d1b2d",bd=1,highlightbackground="#1d3853",highlightthickness=1,padx=5,pady=5);section.grid(row=gi//2,column=gi%2,sticky="nsew",padx=6,pady=6)
             area.grid_columnconfigure(gi%2,weight=1);area.grid_rowconfigure(gi//2,weight=1)
@@ -527,6 +547,10 @@ class App:
     def message(self,topic,obj,raw):
         sn=topic.strip("/").split("/")[1];d=next((x for x in self.devices if x["sn"]==sn),None)
         if not d:return
+        if not d.get("online"):
+            # 新一轮上线必须等本次网关参数确认点表，允许设备数据先到。
+            for key in ("point_table_id", "meter_index", "up_slave_addr", "attached"):
+                d.pop(key, None)
         d["online"]=True;d["last_seen"]=time.time();d["last"]="刚刚"; data=obj.get("d",{})
         if topic.startswith("/d/"):
             dev_body = data.get(MQTT_DEVICE_ID) if isinstance(data, dict) else None
@@ -592,16 +616,13 @@ class App:
         """消息到达后更新当前视图，不重置左侧选中项。"""
         current=self.selected_dev
         self.refresh()
-        if self.selected < len(self.devices) and current is not None:
-            iid=f"d:{self.selected}:{current}"
-            if self.tree.exists(iid):self.tree.selection_set(iid);self.select()
-        elif self.selected < len(self.devices) and current is None:
-            self.tree.selection_set("g:"+str(self.selected));self.suppress_auto_read=True;self.select();self.suppress_auto_read=False
-        elif current is not None and self.selected < len(self.devices):
-            d=self.devices[self.selected]; dev=d.get("attached",{}).get(str(current),{})
-            self.selected_dev=str(current)
-            self.tree.selection_set("d:"+str(self.selected)+":"+str(current))
-            self.render_points(dev.get("points",{}),str(current),d["sn"])
+        if self.selected >= len(self.devices):
+            return
+        iid = f"d:{self.selected}:{current}" if current is not None else None
+        if not iid or not self.tree.exists(iid):
+            iid = f"g:{self.selected}"
+        self.tree.selection_set(iid)
+        self.select()
     def add(self):
         w=tk.Toplevel(self.root);w.title("添加设备");w.configure(bg="#0d1b2d");w.geometry("400x210")
         tk.Label(w,text="设备名称",fg="white",bg="#0d1b2d").pack(anchor="w",padx=20,pady=(18,4));name=tk.Entry(w);name.pack(fill="x",padx=20)
