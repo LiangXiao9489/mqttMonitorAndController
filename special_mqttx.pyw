@@ -60,7 +60,7 @@ class MQTT:
                         elif qos==2:
                             pos+=2
                         raw=d[pos:].decode(errors="replace")
-                        try:self.app.message(topic,json.loads(raw),raw)
+                        try:self.app.root.after(0,self.app.message,topic,json.loads(raw),raw)
                         except Exception as e:self.app.event(topic,"JSON 解析失败: "+str(e))
             except Exception as e:
                 self.app.event("broker","连接失败，5 秒后重试: "+str(e))
@@ -163,14 +163,14 @@ class App:
             messagebox.showwarning("点表加载异常", "\n".join(errors), parent=self.root)
         return tables
     def check_online(self):
-        now=time.time(); changed=False
+        now=time.time()
         for d in self.devices:
             interval=float(d.get("upload_interval_min") or 5)
             timeout=max(90,interval*120+30)
             if d.get("online") and d.get("last_seen") and now-d["last_seen"]>timeout:
-                d["online"]=False;changed=True
-        if changed:
-            self.refresh_live_view()
+                d["online"]=False
+                self.gateway_messages.pop(d["sn"], None)
+                self.refresh_live_view(d["sn"])
         self.root.after(5000,self.check_online)
     def normalize_value(self,value):
         if isinstance(value,bool):return "1" if value else "0"
@@ -206,7 +206,6 @@ class App:
         tk.Button(self.gateway_toolbar,text="恢复出厂设置",command=lambda:self.gateway_action("factoryReset"),bg="#803b4b",fg="white",relief="flat",padx=10,pady=7).pack(side="left")
         tk.Button(self.gateway_toolbar,text="OTA升级",command=self.open_ota,bg="#8a4fb3",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(8,0))
         self.config_button.pack(side="right",padx=(8,18))
-        self.gateway_toolbar.pack(fill="x",pady=(0,8))
         self.info=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1)
         self.fields={}
         current_groups=[
@@ -244,7 +243,10 @@ class App:
         tk.Button(self.gateway_actions,text="远程重启",command=lambda:self.gateway_action("reboot"),bg="#8b5a24",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
         tk.Button(self.gateway_actions,text="恢复出厂设置",command=lambda:self.gateway_action("factoryReset"),bg="#803b4b",fg="white",relief="flat",padx=12,pady=7).pack(side="left")
         self.gateway_status=tk.Label(right,text="尚未读取网关参数",fg="#89a0b8",bg="#07111f",font=("Segoe UI",9));self.gateway_status.pack(anchor="w",pady=(4,0))
-        self.gateway_read_id=0;self.pending_writes={}
+        self.gateway_messages = {}
+        self.gateway_reads = {}
+        self.pending_writes = {}
+        self.selected_sn = None
         self.ota_window=None;self.ota_entries={};self.ota_mid=None;self.ota_download_ok=False;self.ota_verify_ok=False
         self.points_title=tk.Label(right,text="设备点位仪表盘",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",13,"bold"));self.points_title.pack(anchor="w",pady=(16,6))
         self.points_area=tk.Frame(right,bg="#07111f");self.points_area.pack(fill="x")
@@ -310,22 +312,56 @@ class App:
         name = self.table_metadata[number]["name"]
         return name + " " + str(d.get("meter_index") or "—")
 
-    def refresh(self):
-        for x in self.tree.get_children():self.tree.delete(x)
-        for i,d in enumerate(self.devices):
-            gid="g:"+str(i); self.tree.insert("", "end",iid=gid,values=("网关 · "+d.get("name",""),d["sn"],"在线" if d.get("online") else "离线"),tags=("online" if d.get("online") else "offline",),open=True)
+    def refresh(self, sn=None):
+        if sn is None:
+            active = {"g:" + d["sn"] for d in self.devices}
+            for iid in self.tree.get_children():
+                if iid not in active:
+                    self.tree.delete(iid)
+        for d in self.devices:
+            if sn is not None and d["sn"] != sn:
+                continue
+            gid = "g:" + d["sn"]
+            child = f"d:{d['sn']}:{MQTT_DEVICE_ID}"
+            online = d.get("online")
+            values = ("网关 · " + d.get("name",""), d["sn"], "在线" if online else "离线")
+            tags = ("online" if online else "offline",)
+            if self.tree.exists(gid):
+                self.tree.item(gid, values=values, tags=tags)
+            else:
+                self.tree.insert("", "end", iid=gid, values=values, tags=tags, open=True)
             number = self.device_table(d)
             if number is None:
+                if self.tree.exists(child):
+                    self.tree.delete(child)
                 continue
             name = self.device_name(d, number)
             address = str(d.get("up_slave_addr") or "—")
             count = len(self.point_rows(d, number))
-            self.tree.insert(gid, "end", iid=f"d:{i}:{MQTT_DEVICE_ID}",
-                             values=("  └ " + name, "上位机对网关地址=" + address, f"{count} 点"))
+            values = ("  └ " + name, "上位机对网关地址=" + address, f"{count} 点")
+            if self.tree.exists(child):
+                self.tree.item(child, values=values)
+            else:
+                self.tree.insert(gid, "end", iid=child, values=values)
+
+    def set_gateway_status(self, sn, text, color):
+        self.gateway_messages[sn] = (text, color)
+        if self.selected_sn == sn:
+            self.gateway_status.configure(text=text, fg=color)
+
     def select(self,e=None):
         s=self.tree.selection()
         if not s:return
-        ident=s[0].split(":"); self.selected=int(ident[1]); d=self.devices[self.selected]; self.selected_dev=ident[2] if ident[0]=="d" else None
+        ident = s[0].split(":")
+        index = self.selected_gateway_index()
+        if index is None:
+            return
+        self.selected = index
+        d = self.devices[index]
+        self.selected_sn = d["sn"]
+        self.selected_dev = ident[2] if ident[0] == "d" else None
+        text, color = self.gateway_messages.get(self.selected_sn, ("尚未读取网关参数", "#89a0b8"))
+        self.gateway_status.configure(text=text, fg=color)
         number = self.device_table(d)
         if number is None:
             self.selected_dev = None
@@ -344,7 +380,7 @@ class App:
             self.gateway_editor.pack_forget();self.gateway_actions.pack_forget();self.control_bar.pack_forget()
             self.points_title.pack_forget();self.points_area.pack_forget();self.control_bar.pack_forget()
             if d.get("online"):
-                for k,v in self.fields.items():v.configure(text=str(d.get(k,"—")))
+                for k,v in self.fields.items():v.configure(text=str(d.get(k,"—")),fg="#e7f0fb")
             else:
                 for v in self.fields.values():v.configure(text="—",fg="#89a0b8")
             reboot=str(d.get("sys_need_reboot","0")) in ("1","true","True")
@@ -409,14 +445,14 @@ class App:
                    for key, rw, _ in self.point_tables.get(number, ())):
             return messagebox.showwarning("无法写入", "当前网关离线或点表未授权写入该点位。")
         value=self.normalize_value(value)
-        mid=int(time.time()*1000)%100000000;self.pending_writes[str(mid)]=("device",tag);self.root.after(10000,lambda:self.write_timeout(mid,tag))
+        mid=int(time.time()*1000)%100000000;key=(sn,"device",str(mid));self.pending_writes[key]=("device",tag);self.root.after(10000,lambda:self.write_timeout(key,tag))
         try:self.mqtt.publish(sn,"s",{"t":"set","d":{MQTT_DEVICE_ID:{tag:value,"mid":mid}}})
         except Exception as e:messagebox.showerror("写入失败",str(e))
     def write_gateway(self):
         if not self.devices:return
         entries=getattr(self,"config_entries",None) or self.gateway_entries
         d=self.devices[self.selected]; values={k:self.normalize_value(e.get()) for k,e in entries.items() if e.get()!=""}
-        mid=int(time.time()*1000)%100000000;values["mid"]=mid;self.pending_writes[str(mid)]=( "gateway","网关参数");self.root.after(10000,lambda:self.write_timeout(mid,"网关参数"))
+        mid=int(time.time()*1000)%100000000;values["mid"]=mid;key=(d["sn"],"gateway",str(mid));self.pending_writes[key]=( "gateway","网关参数");self.root.after(10000,lambda:self.write_timeout(key,"网关参数"))
         try:
             self.mqtt.publish(d["sn"],"s2",{"t":"set","d":{d["sn"]:values}})
             if getattr(self,"config_window",None) is not None and self.config_window.winfo_exists():
@@ -540,6 +576,7 @@ class App:
         try:int(values["size"])
         except ValueError:return messagebox.showwarning("参数错误","文件大小必须是整数。",parent=self.ota_window)
         d=self.devices[self.selected];self.ota_mid=int(time.time()*1000)%100000000;self.ota_download_ok=False;self.ota_verify_ok=False
+        self.ota_sn = d["sn"]
         self.save_ota_profile(values)
         self.ota_status.configure(text="正在 OTA %s 网关，请稍等…"%d["sn"],fg="#ffc857")
         for w in self.ota_window.winfo_children():
@@ -565,14 +602,27 @@ class App:
     def close_ota(self):
         if self.ota_window is not None and self.ota_window.winfo_exists():self.ota_window.destroy()
         self.ota_window=None;self.ota_entries={};self.ota_mid=None
-    def write_timeout(self,mid,description):
-        pending=self.pending_writes.pop(str(mid),None)
+    def write_timeout(self,key,description):
+        sn = key[0]
+        pending=self.pending_writes.pop(key,None)
         if not pending:return
-        if pending[0]=="gateway":self.gateway_status.configure(text="网关写入超时（10 秒无 setack）",fg="#ff6b7a")
-        self.event("write","写入超时："+description);messagebox.showwarning("写入超时",description+"在 10 秒内没有收到设备确认。")
+        if pending[0]=="gateway":self.set_gateway_status(sn,"网关写入超时（10 秒无 setack）","#ff6b7a")
+        self.event("write",sn+" 写入超时："+description)
+        if self.selected_sn == sn:
+            messagebox.showwarning("写入超时",sn+" "+description+"在 10 秒内没有收到设备确认。")
     def message(self,topic,obj,raw):
-        sn=topic.strip("/").split("/")[1];d=next((x for x in self.devices if x["sn"]==sn),None)
-        if not d:return
+        parts = topic.split("/")
+        if len(parts) != 3 or parts[0] or parts[1] not in ("d", "d2"):
+            return
+        sn = parts[2]
+        d = next((x for x in self.devices if x["sn"] == sn), None)
+        if d is None:
+            return
+        data = obj.get("d") if isinstance(obj, dict) else None
+        key = sn if parts[1] == "d2" else MQTT_DEVICE_ID
+        if not isinstance(data, dict) or not isinstance(data.get(key), dict):
+            self.event(topic,raw)
+            return
         if not d.get("online"):
             # 新一轮上线必须等本次网关参数确认点表，允许设备数据先到。
             for key in ("point_table_id", "meter_index", "up_slave_addr", "attached"):
@@ -588,14 +638,14 @@ class App:
                         target = d.setdefault("attached", {}).setdefault(MQTT_DEVICE_ID, {})
                         target.setdefault("points", {}).update(points)
                 elif obj.get("t") == "setack":
-                    result=dev_body.get("r",{});reply_mid=dev_body.get("mid");pending=self.pending_writes.pop(str(reply_mid),None) if reply_mid is not None else None
+                    result=dev_body.get("r",{});reply_mid=dev_body.get("mid");pending=self.pending_writes.pop((sn,"device",str(reply_mid)),None) if reply_mid is not None else None
                     if pending:
                         self.event("write","设备点位写入成功："+pending[1] if result.get("success")=="all" else "设备点位写入失败："+str(result))
         else:
             body=data.get(sn,{})
             if obj.get("t") in ("otaDownloadAck","otaVerifyAck"):
                 reply_mid=body.get("mid") if isinstance(body,dict) else None
-                if self.ota_mid is not None and str(reply_mid)==str(self.ota_mid):
+                if self.ota_mid is not None and sn==self.ota_sn and str(reply_mid)==str(self.ota_mid):
                     result=body.get("r",{}) if isinstance(body,dict) else {}
                     failed=result.get("fail") if isinstance(result,dict) else None
                     if failed:
@@ -610,45 +660,46 @@ class App:
                             self.root.after(0,lambda stage=stage:self.ota_status.configure(text=stage,fg="#ffc857"))
             elif obj.get("t")=="setack":
                 result=body.get("r",{}) if isinstance(body,dict) else {}
-                reply_mid=body.get("mid") if isinstance(body,dict) else None;pending=self.pending_writes.pop(str(reply_mid),None) if reply_mid is not None else None
+                reply_mid=body.get("mid") if isinstance(body,dict) else None;pending=self.pending_writes.pop((sn,"gateway",str(reply_mid)),None) if reply_mid is not None else None
                 if pending:
-                    if result.get("success")=="all": self.root.after(0,lambda:self.gateway_status.configure(text="网关参数写入成功",fg="#4fe0a2"))
+                    if result.get("success")=="all": self.set_gateway_status(sn,"网关参数写入成功","#4fe0a2")
                     else:
-                        self.root.after(0,lambda:self.gateway_status.configure(text="网关参数写入失败："+str(result),fg="#ff6b7a"))
+                        self.set_gateway_status(sn,"网关参数写入失败："+str(result),"#ff6b7a")
                         self.query_last_error(sn)
             elif obj.get("t") in ("callack","change","real"):
-                self.gateway_read_id+=1
-                self.root.after(0,lambda:self.gateway_status.configure(text="网关参数已更新 · "+time.strftime("%H:%M:%S"),fg="#4fe0a2"))
+                if obj["t"] == "callack" and str(body.get("mid")) == self.gateway_reads.get(sn):
+                    self.gateway_reads.pop(sn, None)
+                if sn not in self.gateway_reads:
+                    self.set_gateway_status(sn,"网关参数已更新 · "+time.strftime("%H:%M:%S"),"#4fe0a2")
             old_table=str(d.get("point_table_id", ""))
             for tag,item in body.items():
-                if isinstance(item,dict) and "v" in item:d[tag]=item["v"]
+                if tag in self.fields and isinstance(item,dict) and "v" in item:
+                    d[tag]=item["v"]
             new_table=str(d.get("point_table_id", ""))
             if old_table and new_table and old_table!=new_table:
                 for attached in d.get("attached",{}).values():attached["points"]={}
-            self.root.after(0,lambda:self.update_gateway_view(d))
-        self.save();self.event(topic,raw);self.root.after(0,self.refresh_live_view)
-    def update_gateway_view(self,d):
-        if self.selected_dev is not None or not self.devices or self.selected>=len(self.devices):return
-        if self.devices[self.selected] is not d:return
-        for k,v in self.fields.items():v.configure(text=str(d.get(k,"—")))
-        self.fields["point_table_id"].configure(fg="#ff6b7a" if str(d.get("point_table_id",""))=="9999" else "#e7f0fb")
-        reboot=str(d.get("sys_need_reboot","0")) in ("1","true","True")
-        self.fields["sys_need_reboot"].configure(fg="#ff6b7a" if reboot else "#4fe0a2",text="需要重启" if reboot else "不需要")
-        last_error=str(d.get("sys_last_error","") or "")
-        self.fields["sys_last_error"].configure(fg="#ff6b7a" if last_error else "#4fe0a2",text=("最近一次错误："+last_error) if last_error else "无错误")
-        for tag,ent in self.gateway_entries.items():
-            ent.delete(0,"end");ent.insert(0,str(d.get(tag,"")))
-    def refresh_live_view(self):
-        """消息到达后更新当前视图，不重置左侧选中项。"""
-        current=self.selected_dev
-        self.refresh()
-        if self.selected >= len(self.devices):
+        self.event(topic,raw)
+        self.refresh_live_view(sn)
+        self.save()
+
+    def refresh_live_view(self, sn):
+        self.refresh(sn)
+        if self.selected_sn != sn:
             return
-        iid = f"d:{self.selected}:{current}" if current is not None else None
+        iid = f"d:{sn}:{self.selected_dev}" if self.selected_dev else None
         if not iid or not self.tree.exists(iid):
-            iid = f"g:{self.selected}"
-        self.tree.selection_set(iid)
+            iid = "g:" + sn
+        if self.tree.selection() != (iid,):
+            self.tree.selection_set(iid)
         self.select()
+
+    def forget_gateway(self, sn):
+        self.gateway_messages.pop(sn, None)
+        self.gateway_reads.pop(sn, None)
+        for key in list(self.pending_writes):
+            if key[0] == sn:
+                self.pending_writes.pop(key)
+
     def add(self):
         w=tk.Toplevel(self.root);w.title("添加设备");w.configure(bg="#0d1b2d");w.geometry("400x210")
         tk.Label(w,text="设备名称",fg="white",bg="#0d1b2d").pack(anchor="w",padx=20,pady=(18,4));name=tk.Entry(w);name.pack(fill="x",padx=20)
@@ -656,13 +707,15 @@ class App:
         def ok():
             x=sn.get().strip().upper()
             if len(x)!=16 or any(c not in "0123456789ABCDEF" for c in x):return messagebox.showerror("错误","SN 格式不正确")
+            if any(d["sn"] == x for d in self.devices):
+                return messagebox.showerror("错误","该 SN 已存在",parent=w)
             self.devices.append({"name":name.get().strip() or "新设备","sn":x,"online":False,"points":{}});self.save();self.refresh();self.mqtt.reconnect_subscribe();w.destroy()
         tk.Button(w,text="保存",command=ok,bg="#266fbd",fg="white",relief="flat",padx=20,pady=7).pack(pady=18)
     def selected_gateway_index(self):
         s=self.tree.selection()
         if not s:return None
         parts=s[0].split(":")
-        return int(parts[1]) if len(parts)>1 else None
+        return next((i for i,d in enumerate(self.devices) if d["sn"] == parts[1]), None)
     def edit_device(self):
         idx=self.selected_gateway_index()
         if idx is None or idx>=len(self.devices):return messagebox.showinfo("提示","请先选择一个网关")
@@ -672,19 +725,59 @@ class App:
         def ok():
             new_sn=sn.get().strip().upper()
             if len(new_sn)!=16 or any(c not in "0123456789ABCDEF" for c in new_sn):return messagebox.showerror("错误","SN 格式不正确")
-            if any(i!=idx and x.get("sn")==new_sn for i,x in enumerate(self.devices)):return messagebox.showerror("错误","该 SN 已存在")
-            d["name"]=name.get().strip() or "新设备";d["sn"]=new_sn;d["online"]=False;d.pop("last_seen",None);self.save();self.refresh();self.mqtt.reconnect_subscribe();w.destroy()
+            if not any(x is d for x in self.devices):
+                return messagebox.showerror("错误","原网关已删除",parent=w)
+            if any(x is not d and x["sn"]==new_sn for x in self.devices):
+                return messagebox.showerror("错误","该 SN 已存在",parent=w)
+            old_sn = d["sn"]
+            if old_sn != new_sn:
+                self.forget_gateway(old_sn)
+                d.clear()
+                d.update(sn=new_sn, online=False)
+                if self.selected_sn == old_sn:
+                    self.selected_sn, self.selected_dev = new_sn, None
+            d["name"] = name.get().strip() or "新设备"
+            self.save()
+            self.refresh()
+            self.refresh_live_view(new_sn)
+            if old_sn != new_sn:
+                self.mqtt.reconnect_subscribe()
+            w.destroy()
         tk.Button(w,text="保存",command=ok,bg="#266fbd",fg="white",relief="flat",padx=20,pady=7).pack(pady=18)
     def delete_device(self):
         idx=self.selected_gateway_index()
         if idx is None or idx>=len(self.devices):return messagebox.showinfo("提示","请先选择一个网关")
         d=self.devices[idx]
         if not messagebox.askyesno("确认删除","确定从设备列表删除网关“"+d.get("name",d.get("sn",""))+"”及其挂载设备吗？"):return
-        self.devices.pop(idx);self.selected=0;self.selected_dev=None;self.save();self.refresh();self.mqtt.reconnect_subscribe()
+        self.devices.pop(idx)
+        self.forget_gateway(d["sn"])
+        self.selected=0
+        self.selected_sn=self.selected_dev=None
+        self.save()
+        self.refresh()
+        if self.devices:
+            self.tree.selection_set("g:"+self.devices[0]["sn"])
+            self.select()
+        else:
+            self.title.configure(text="请选择设备")
+            self.meta.configure(text="")
+            self.gateway_status.configure(text="尚未读取网关参数",fg="#89a0b8")
+            for widget in (self.info,self.points_title,self.points_area,self.control_bar,self.gateway_toolbar):
+                widget.pack_forget()
+        self.mqtt.reconnect_subscribe()
     def call(self):
         if not self.devices:return
-        d=self.devices[self.selected];self.gateway_read_id+=1;read_id=self.gateway_read_id;self.gateway_status.configure(text="正在读取网关参数…",fg="#ffc857");self.mqtt.publish(d["sn"],"s2",{"t":"call","d":{d["sn"]:{"ts":[],"mid":int(time.time())%10000}}})
-        self.root.after(10000,lambda:self.gateway_timeout(read_id))
+        sn = self.devices[self.selected]["sn"]
+        mid = int(time.time()*1000)%100000000
+        self.gateway_reads[sn] = str(mid)
+        self.set_gateway_status(sn,"正在读取网关参数…","#ffc857")
+        try:
+            self.mqtt.publish(sn,"s2",{"t":"call","d":{sn:{"ts":[],"mid":mid}}})
+        except Exception as exc:
+            self.gateway_reads.pop(sn, None)
+            self.set_gateway_status(sn,"读取发送失败："+str(exc),"#ff6b7a")
+            return
+        self.root.after(10000,lambda:self.gateway_timeout(sn,str(mid)))
     def query_last_error(self,sn):
         """写入失败后自动读取设备保存在运行态中的最后错误。"""
         try:
@@ -694,9 +787,13 @@ class App:
         for d in self.devices:
             try:self.mqtt.publish(d["sn"],"s2",{"t":"call","d":{d["sn"]:{"ts":[],"mid":int(time.time())%10000}}})
             except Exception:pass
-    def gateway_timeout(self,read_id):
-        if read_id==self.gateway_read_id and self.gateway_status.cget("text")=="正在读取网关参数…":
-            self.gateway_status.configure(text="网关没有响应（超时 10 秒）",fg="#ff6b7a");messagebox.showwarning("读取超时","网关没有在 10 秒内返回参数，请检查 MQTT 连接或设备状态。")
+    def gateway_timeout(self,sn,mid):
+        if self.gateway_reads.get(sn) != mid:
+            return
+        self.gateway_reads.pop(sn)
+        self.set_gateway_status(sn,"网关没有响应（超时 10 秒）","#ff6b7a")
+        if self.selected_sn == sn:
+            messagebox.showwarning("读取超时",sn+" 在 10 秒内没有返回参数，请检查 MQTT 连接或设备状态。")
     def call_device(self):
         if not self.devices or self.selected_dev is None:return
         self.refresh_devices()
@@ -707,5 +804,6 @@ class App:
         body={MQTT_DEVICE_ID:{"ts":[],"mid":mid}}
         try:self.mqtt.publish(d["sn"],"s",{"t":"call","d":body})
         except Exception as e:messagebox.showerror("读取失败",str(e))
-root=tk.Tk();App(root);root.mainloop()
+if __name__ == "__main__":
+    root=tk.Tk();App(root);root.mainloop()
 

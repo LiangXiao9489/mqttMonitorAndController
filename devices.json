@@ -31,7 +31,7 @@
       "u2_parity": "N"
     },
     "ip": "10.132.149.229",
-    "uptime_s": "4",
+    "uptime_s": "868",
     "imei": "868926082373009",
     "report_change_enable": "true",
     "sys_need_reboot": "0",
@@ -52,7 +52,7 @@
     "u1_stopbits": "1",
     "u2_stopbits": "1",
     "u2_parity": "N",
-    "last_seen": 1797323498.3934479,
+    "last_seen": 1797324362.8268836,
     "up_slave_addr": "1",
     "meter_index": "1",
     "point_table_id": "6"
