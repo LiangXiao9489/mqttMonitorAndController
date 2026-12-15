@@ -292,9 +292,21 @@ class App:
             number = int(str(d.get("point_table_id", "")))
         except ValueError:
             return None
-        return number if number != 9999 and number in self.point_tables else None
+        return number if number > 0 and number != 9999 else None
+
+    def point_rows(self, d, number):
+        if number is None:
+            return []
+        if number in self.point_tables:
+            return self.point_tables[number]
+        # 未安装的点表仅展示本次上线后收到的原始字段，权限只由本地点表授予。
+        points = d.get("attached", {}).get(MQTT_DEVICE_ID, {}).get("points", {})
+        return [(tag, "r", tag) for tag, item in points.items()
+                if tag != "mid" and isinstance(item, dict) and "v" in item]
 
     def device_name(self, d, number):
+        if number not in self.point_tables:
+            return f"点表 {number}（只读）"
         name = self.table_metadata[number]["name"]
         return name + " " + str(d.get("meter_index") or "—")
 
@@ -307,7 +319,7 @@ class App:
                 continue
             name = self.device_name(d, number)
             address = str(d.get("up_slave_addr") or "—")
-            count = len(self.point_tables[number])
+            count = len(self.point_rows(d, number))
             self.tree.insert(gid, "end", iid=f"d:{i}:{MQTT_DEVICE_ID}",
                              values=("  └ " + name, "上位机对网关地址=" + address, f"{count} 点"))
     def select(self,e=None):
@@ -320,7 +332,9 @@ class App:
         if self.selected_dev is None:
             self.title.configure(text="网关 · "+d.get("name","设备"))
             detail = "网关自身参数"
-            if d.get("online") and number is None and str(d.get("point_table_id") or "") not in ("", "9999"):
+            if number is not None and number not in self.point_tables:
+                detail += f"  ·  点表 {number} 未安装，使用通用只读模式"
+            elif d.get("online") and number is None and str(d.get("point_table_id") or "") not in ("", "9999"):
                 detail += f"  ·  未安装或无效的点表 {d['point_table_id']}"
             self.meta.configure(text=d["sn"]+"  ·  "+detail)
             self.config_button.pack(side="right",padx=(8,18))
@@ -342,7 +356,7 @@ class App:
         else:
             dev=d.get("attached",{}).get(self.selected_dev,{})
             self.title.configure(text="挂载设备 · " + self.device_name(d, number))
-            self.meta.configure(text=d["sn"]+"  ·  点位数量 "+str(len(self.point_tables[number])))
+            self.meta.configure(text=d["sn"]+"  ·  点位数量 "+str(len(self.point_rows(d, number))))
             self.info.pack_forget()
             self.gateway_editor.pack_forget()
             self.gateway_actions.pack_forget()
@@ -369,11 +383,18 @@ class App:
             tk.Label(self.points_frame,text="选择左侧的挂载设备查看点位卡片",fg="#89a0b8",bg="#07111f").pack(anchor="w")
             return
         table_id = self.device_table(self.devices[self.selected])
-        order=list(self.point_tables.get(table_id,[]))
+        order = self.point_rows(self.devices[self.selected], table_id)
+        fallback = table_id is not None and table_id not in self.point_tables
+        self.points_title.configure(
+            text=f"点表 {table_id} 未安装 · 通用只读模式" if fallback else "设备点位仪表盘",
+            fg="#ffc857" if fallback else "#e7f0fb")
+        if fallback and not order:
+            tk.Label(self.points_frame, text="等待设备上报，也可以点击下方“读取设备全量”。",
+                     fg="#89a0b8", bg="#07111f").pack(anchor="w", pady=8)
         for tag,rw,label in order:
             item=points.get(tag,{}) if isinstance(points.get(tag,{}),dict) else {"v":points.get(tag,"—")}
             card=tk.Frame(self.points_frame,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1);card.pack(fill="x",pady=4)
-            tk.Label(card,text=f"{label}（{tag}）",fg="#e7f0fb",bg="#10243a",font=("Segoe UI",10,"bold"),width=28,anchor="w").pack(side="left",padx=(14,8),pady=12)
+            tk.Label(card,text=tag if fallback else f"{label}（{tag}）",fg="#e7f0fb",bg="#10243a",font=("Segoe UI",10,"bold"),width=28,anchor="w").pack(side="left",padx=(14,8),pady=12)
             tk.Label(card,text="值",fg="#89a0b8",bg="#10243a").pack(side="left",padx=(8,3));tk.Label(card,text=str(item.get("v","—")),fg="#e7f0fb",bg="#10243a",font=("Segoe UI",13,"bold"),width=16,anchor="w").pack(side="left")
             tk.Label(card,text="q="+str(item.get("q","—")),fg="#54d6ff",bg="#10243a",width=8,anchor="w").pack(side="left");tk.Label(card,text="t="+str(item.get("t","—")),fg="#89a0b8",bg="#10243a",width=18,anchor="w").pack(side="left")
             writable=rw in ("rw","w")
@@ -382,6 +403,11 @@ class App:
                 ent=tk.Entry(card,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=14);ent.pack(side="left",padx=6);ent.insert(0,str(item.get("v","")))
                 tk.Button(card,text="写入",command=lambda t=tag,e=ent:self.write_point(sn,t,e.get()),bg="#266fbd",fg="white",relief="flat",padx=10).pack(side="left",padx=4)
     def write_point(self,sn,tag,value):
+        gateway = next((d for d in self.devices if d["sn"] == sn), None)
+        number = self.device_table(gateway) if gateway else None
+        if not any(key == tag and rw in ("rw", "w")
+                   for key, rw, _ in self.point_tables.get(number, ())):
+            return messagebox.showwarning("无法写入", "当前网关离线或点表未授权写入该点位。")
         value=self.normalize_value(value)
         mid=int(time.time()*1000)%100000000;self.pending_writes[str(mid)]=("device",tag);self.root.after(10000,lambda:self.write_timeout(mid,tag))
         try:self.mqtt.publish(sn,"s",{"t":"set","d":{MQTT_DEVICE_ID:{tag:value,"mid":mid}}})

@@ -30,8 +30,8 @@
       "u2_stopbits": "1",
       "u2_parity": "N"
     },
-    "ip": "10.159.147.171",
-    "uptime_s": "1292",
+    "ip": "10.132.149.229",
+    "uptime_s": "4",
     "imei": "868926082373009",
     "report_change_enable": "true",
     "sys_need_reboot": "0",
@@ -40,7 +40,7 @@
     "change_check_sec": "5",
     "model": "D700Tm_3RS485",
     "fw": "1.261215.1",
-    "csq": "25",
+    "csq": "23",
     "iccid": "898602B41026C0006874",
     "u1_baudrate": "9600",
     "u2_baudrate": "9600",
@@ -52,21 +52,10 @@
     "u1_stopbits": "1",
     "u2_stopbits": "1",
     "u2_parity": "N",
-    "last_seen": 1797322867.0437274,
+    "last_seen": 1797323498.3934479,
     "up_slave_addr": "1",
     "meter_index": "1",
-    "point_table_id": "6",
-    "attached": {
-      "1": {
-        "points": {
-          "temp": {
-            "t": "1797322864",
-            "q": "1",
-            "v": "400"
-          }
-        }
-      }
-    }
+    "point_table_id": "6"
   },
   {
     "name": "西安 dev22",
