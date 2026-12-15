@@ -91,16 +91,24 @@ class App:
         self.root.after(5000,self.check_online)
     def load(self):
         try:
-            data=json.load(open(CFG,encoding="utf-8"))
-            # sys_need_reboot 是设备运行态，不能用上次运行的缓存决定本次启动画面。
-            for d in data:
-                d["online"]=False;d.pop("last_seen",None)
-                d["sys_need_reboot"]="0"
-                d["sys_last_error"]=""
-                d["attached"] = {}  # 丢弃旧固件按物理地址保存的挂载缓存
-            return data
-        except:return []
-    def save(self):json.dump(self.devices,open(CFG,"w",encoding="utf-8"),ensure_ascii=False,indent=2)
+            with open(CFG,encoding="utf-8-sig") as f:
+                data=json.load(f)
+            # 兼容旧名单，只恢复用户配置，实时数据等待本次 MQTT 上报。
+            if not isinstance(data,list) or any(
+                not isinstance(d,dict) or not isinstance(d.get("sn"),str) or not d["sn"].strip()
+                for d in data
+            ):
+                raise ValueError("网关名单格式错误或缺少 SN")
+            return [{"name":d.get("name") or "新设备","sn":d["sn"],"online":False} for d in data]
+        except FileNotFoundError:
+            return []
+        except (OSError,ValueError) as exc:
+            messagebox.showerror("读取网关名单失败",f"{CFG}\n{exc}\n请修复名单后重新启动，原文件未被覆盖。")
+            raise SystemExit(1)
+    def save(self):
+        records=[{"name":d["name"],"sn":d["sn"]} for d in self.devices]
+        with open(CFG,"w",encoding="utf-8") as f:
+            json.dump(records,f,ensure_ascii=False,indent=2)
     def load_ota_profile(self):
         try:
             data=json.load(open(OTA_CFG,encoding="utf-8"))
@@ -680,7 +688,6 @@ class App:
                 for attached in d.get("attached",{}).values():attached["points"]={}
         self.event(topic,raw)
         self.refresh_live_view(sn)
-        self.save()
 
     def refresh_live_view(self, sn):
         self.refresh(sn)
