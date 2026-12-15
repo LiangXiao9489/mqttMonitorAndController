@@ -1,0 +1,107 @@
+{
+  "table_id": 2,
+  "name": "热泵",
+  "version": "legacy",
+  "points": [
+    {
+      "tag": "unit_state",
+      "rw": "r",
+      "label": "机组状态"
+    },
+    {
+      "tag": "cool_set_temp",
+      "rw": "rw",
+      "label": "制冷控制温度"
+    },
+    {
+      "tag": "heat_set_temp",
+      "rw": "rw",
+      "label": "制热控制温度"
+    },
+    {
+      "tag": "ambient_temp",
+      "rw": "r",
+      "label": "环境温度"
+    },
+    {
+      "tag": "outlet_temp",
+      "rw": "r",
+      "label": "出水温度"
+    },
+    {
+      "tag": "return_temp",
+      "rw": "r",
+      "label": "回水温度"
+    },
+    {
+      "tag": "run_mode",
+      "rw": "rw",
+      "label": "设定模式"
+    },
+    {
+      "tag": "defrost_comp_count",
+      "rw": "r",
+      "label": "正在除霜压机数"
+    },
+    {
+      "tag": "water_flow_switch",
+      "rw": "r",
+      "label": "水流开关"
+    },
+    {
+      "tag": "total_run_time",
+      "rw": "r",
+      "label": "机组累计运行时间(h)"
+    },
+    {
+      "tag": "comm_fault",
+      "rw": "r",
+      "label": "通讯故障"
+    },
+    {
+      "tag": "power_on_cmd",
+      "rw": "w",
+      "label": "启动命令"
+    },
+    {
+      "tag": "power_off_cmd",
+      "rw": "w",
+      "label": "停机命令"
+    },
+    {
+      "tag": "reset_cmd",
+      "rw": "w",
+      "label": "复位命令"
+    },
+    {
+      "tag": "module_setting",
+      "rw": "rw",
+      "label": "00# 模块设置"
+    },
+    {
+      "tag": "cool_set_temp_up",
+      "rw": "rw",
+      "label": "cool_set_temp_up"
+    },
+    {
+      "tag": "heat_set_temp_up",
+      "rw": "rw",
+      "label": "heat_set_temp_up"
+    },
+    {
+      "tag": "ambient_temp_up",
+      "rw": "r",
+      "label": "ambient_temp_up"
+    },
+    {
+      "tag": "outlet_temp_up",
+      "rw": "r",
+      "label": "outlet_temp_up"
+    },
+    {
+      "tag": "return_temp_up",
+      "rw": "r",
+      "label": "return_temp_up"
+    }
+  ]
+}

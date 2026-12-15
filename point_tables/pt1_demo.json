@@ -1,0 +1,77 @@
+{
+  "table_id": 1,
+  "name": "演示设备",
+  "version": "legacy",
+  "points": [
+    {
+      "tag": "something1",
+      "rw": "rw",
+      "label": "something1"
+    },
+    {
+      "tag": "coilDemo",
+      "rw": "rw",
+      "label": "coilDemo"
+    },
+    {
+      "tag": "multiInputReg",
+      "rw": "r",
+      "label": "multiInputReg"
+    },
+    {
+      "tag": "multiHoldingReg",
+      "rw": "rw",
+      "label": "multiHoldingReg"
+    },
+    {
+      "tag": "deviceSn",
+      "rw": "r",
+      "label": "deviceSn"
+    },
+    {
+      "tag": "something2",
+      "rw": "rw",
+      "label": "something2"
+    },
+    {
+      "tag": "something3",
+      "rw": "rw",
+      "label": "something3"
+    },
+    {
+      "tag": "coilDemo2",
+      "rw": "rw",
+      "label": "coilDemo2"
+    },
+    {
+      "tag": "coilDemo3",
+      "rw": "rw",
+      "label": "coilDemo3"
+    },
+    {
+      "tag": "discreteInputA",
+      "rw": "r",
+      "label": "discreteInputA"
+    },
+    {
+      "tag": "discreteInputB",
+      "rw": "r",
+      "label": "discreteInputB"
+    },
+    {
+      "tag": "discreteInputC",
+      "rw": "r",
+      "label": "discreteInputC"
+    },
+    {
+      "tag": "discreteInputD",
+      "rw": "r",
+      "label": "discreteInputD"
+    },
+    {
+      "tag": "测试机组状态",
+      "rw": "r",
+      "label": "测试机组状态"
+    }
+  ]
+}

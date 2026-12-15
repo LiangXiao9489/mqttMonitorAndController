@@ -1,0 +1,12 @@
+{
+  "table_id": 6,
+  "name": "温度传感器",
+  "version": "legacy",
+  "points": [
+    {
+      "tag": "temp",
+      "rw": "r",
+      "label": "温度"
+    }
+  ]
+}
