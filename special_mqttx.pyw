@@ -252,8 +252,8 @@ class App:
         tk.Button(self.gateway_actions,text="恢复出厂设置",command=lambda:self.gateway_action("factoryReset"),bg="#803b4b",fg="white",relief="flat",padx=12,pady=7).pack(side="left")
         self.gateway_status=tk.Label(right,text="尚未读取网关参数",fg="#89a0b8",bg="#07111f",font=("Segoe UI",9));self.gateway_status.pack(anchor="w",pady=(4,0))
         self.gateway_messages = {}
-        self.gateway_reads = {}
-        self.pending_writes = {}
+        self.pending = {}
+        self.mid_counter = int.from_bytes(os.urandom(4),"big") % 99999999
         self.selected_sn = None
         self.ota_window=None;self.ota_entries={};self.ota_mid=None;self.ota_download_ok=False;self.ota_verify_ok=False
         self.points_title=tk.Label(right,text="设备点位仪表盘",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",13,"bold"));self.points_title.pack(anchor="w",pady=(16,6))
@@ -456,8 +456,7 @@ class App:
                    for key, rw, _ in self.point_tables.get(number, ())):
             return messagebox.showwarning("无法写入", "当前网关离线或点表未授权写入该点位。")
         value=self.normalize_value(value)
-        mid=int(time.time()*1000)%100000000;key=(sn,"device",str(mid));self.pending_writes[key]=("device",tag);self.root.after(10000,lambda:self.write_timeout(key,tag))
-        try:self.mqtt.publish(sn,"s",{"t":"set","d":{MQTT_DEVICE_ID:{tag:value,"mid":mid}}})
+        try:self.send_request(sn,"s","set",{tag:value},"device_write",tag)
         except Exception as e:messagebox.showerror("写入失败",str(e))
     def current_target(self):
         if self.selected_dev is None:
@@ -482,14 +481,53 @@ class App:
         return messagebox.askokcancel("操作目标与当前选择不一致",prompt,parent=parent,
                                       default="cancel",icon="warning") and self.valid_target(target)
 
+    def config_value(self,tag,raw):
+        text=str(raw).strip()
+        if tag in ("report_real_enable","report_change_enable","write_through_en"):
+            value=self.normalize_value(text)
+            if value not in ("0","1"):raise ValueError("请输入 0、1、true 或 false")
+            return value
+        if tag.endswith("_parity"):
+            if text.upper() not in ("N","E","O"):raise ValueError("校验位应为 N、E 或 O")
+            return text.upper()
+        ranges={"upload_interval_min":(1,60),"change_check_sec":(1,60),
+                "point_table_id":(2,99),"up_slave_addr":(1,247),"meter_index":(1,32),
+                "baudrate":(1200,115200),"databits":(5,8),"stopbits":(1,2)}
+        low,high=ranges[re.sub(r"^u[12]_","",tag)]
+        if tag=="point_table_id" and text=="9999":return text
+        if not re.fullmatch("[0-9]{1,10}",text) or not low<=int(text)<=high:
+            extra="，或 9999（未配置）" if tag=="point_table_id" else ""
+            raise ValueError(f"请输入 {low} 至 {high} 的整数{extra}")
+        return str(int(text))
+
+    def config_comparison(self,tag,raw):
+        # 允许旧固件存在超出当前范围的值，未编辑的字段无需重新提交。
+        try:return self.config_value(tag,raw)
+        except ValueError:return str(raw).strip()
+
     def write_gateway(self):
         entries=getattr(self,"config_entries",None)
         if not entries or not self.confirm_target(self.config_target,self.config_window,"参数写入"):return
         d,sn=self.config_target
-        values={k:self.normalize_value(e.get()) for k,e in entries.items() if e.get()!=""}
-        mid=int(time.time()*1000)%100000000;values["mid"]=mid;key=(d["sn"],"gateway",str(mid));self.pending_writes[key]=( "gateway","网关参数");self.root.after(10000,lambda:self.write_timeout(key,"网关参数"))
+        values={}
+        for tag,entry in entries.items():
+            original=self.config_original[tag]
+            if self.config_comparison(tag,entry.get())==original:continue
+            try:value=self.config_value(tag,entry.get())
+            except ValueError as exc:
+                entry.focus_set()
+                return messagebox.showwarning("参数错误",f"{self.config_labels[tag]}（{tag}）{exc}",parent=self.config_window)
+            latest=self.config_comparison(tag,d.get(tag,""))
+            if value==latest:continue
+            if latest!=original:
+                return messagebox.showwarning("参数已更新",
+                    f"{self.config_labels[tag]}（{tag}）已变为 {latest}，请重新打开配置窗口核对。此次未发送。",
+                    parent=self.config_window)
+            values[tag]=value
+        if not values:
+            return messagebox.showinfo("无需写入","没有需要更新的参数。",parent=self.config_window)
         try:
-            self.mqtt.publish(d["sn"],"s2",{"t":"set","d":{d["sn"]:values}})
+            self.send_request(sn,"s2","set",values,"gateway_write","网关参数")
             if getattr(self,"config_window",None) is not None and self.config_window.winfo_exists():
                 self.config_entries=None
                 self.config_window.destroy()
@@ -510,11 +548,15 @@ class App:
         tk.Label(win,text=d["sn"]+"  ·  修改后点击写入网关参数",fg="#89a0b8",bg="#07111f").pack(anchor="w",padx=18,pady=(0,10))
         area=tk.Frame(win,bg="#07111f");area.pack(fill="both",expand=True,padx=12)
         self.config_entries={}
+        self.config_original={}
+        self.config_labels={}
         groups=[("上报策略",[("upload_interval_min","上报间隔"),("change_check_sec","变化检测"),("report_real_enable","定时上报"),("report_change_enable","变化上报"),("write_through_en","写穿透")]),("协议转换 / 站点配置",[("point_table_id","点表编号"),("up_slave_addr","网关对上位机地址"),("meter_index","同类设备序号")]),("U1 下行参数",[("u1_baudrate","波特率"),("u1_databits","数据位"),("u1_stopbits","停止位"),("u1_parity","校验")]),("U2 上行参数",[("u2_baudrate","波特率"),("u2_databits","数据位"),("u2_stopbits","停止位"),("u2_parity","校验")])]
         for gi,(group,items) in enumerate(groups):
             section=tk.LabelFrame(area,text=group,fg="#54d6ff",bg="#0d1b2d",bd=1,highlightbackground="#1d3853",highlightthickness=1,padx=5,pady=5);section.grid(row=gi//2,column=gi%2,sticky="nsew",padx=6,pady=6)
             area.grid_columnconfigure(gi%2,weight=1);area.grid_rowconfigure(gi//2,weight=1)
             for i,(tag,label) in enumerate(items):
+                self.config_original[tag]=self.config_comparison(tag,d.get(tag,""))
+                self.config_labels[tag]=label
                 box=tk.Frame(section,bg="#0d1b2d");box.grid(row=i//2,column=i%2,sticky="ew",padx=7,pady=7);section.grid_columnconfigure(i%2,weight=1)
                 tk.Label(box,text=label,fg="#89a0b8",bg="#0d1b2d").pack(anchor="w")
                 ent=tk.Entry(box,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=14);ent.pack(fill="x",pady=4);ent.insert(0,str(d.get(tag,"")));self.config_entries[tag]=ent
@@ -528,8 +570,7 @@ class App:
         title="远程重启" if action=="reboot" else "恢复出厂设置"
         if not messagebox.askyesno("确认操作",f"确定要对网关 {d['name']}（SN {sn}）执行“{title}”吗？"):return
         if not self.valid_target(target):return
-        mid=int(time.time()*1000)%100000000
-        try:self.mqtt.publish(sn,"s2",{"t":"set","d":{sn:{"sys_action":action,"mid":mid}}})
+        try:self.send_request(sn,"s2","set",{"sys_action":action},"action",title)
         except Exception as e:messagebox.showerror("操作失败",str(e))
     def open_ota(self,target=None):
         target=target or self.current_target()
@@ -629,22 +670,22 @@ class App:
         try:int(values["size"])
         except ValueError:return messagebox.showwarning("参数错误","文件大小必须是整数。",parent=self.ota_window)
         d,self.ota_sn=self.ota_target
-        self.ota_mid=int(time.time()*1000)%100000000;self.ota_download_ok=False;self.ota_verify_ok=False
-        self.save_ota_profile(values)
+        self.ota_download_ok=False;self.ota_verify_ok=False
+        try:self.save_ota_profile(values)
+        except OSError as exc:
+            return messagebox.showerror("固件信息保存失败",str(exc),parent=self.ota_window)
         self.ota_status.configure(text="正在 OTA %s 网关，请稍等…"%d["sn"],fg="#ffc857")
         for w in self.ota_window.winfo_children():
             if isinstance(w,tk.Frame):
                 for child in w.winfo_children():
                     if isinstance(child,tk.Button) and child.cget("text") in ("开始 OTA","返回选择固件"):child.configure(state="disabled")
-        payload={k:values[k] for k in ("url","size","crc")};payload["mid"]=self.ota_mid
+        payload={k:values[k] for k in ("url","size","crc")}
         try:
-            self.mqtt.publish(d["sn"],"s2",{"t":"ota","d":{d["sn"]:payload}})
-            self.root.after(20000,lambda mid=self.ota_mid:self.ota_timeout(mid))
+            self.ota_mid=self.send_request(self.ota_sn,"s2","ota",payload,"ota","OTA")
         except Exception as e:self.ota_finish(False,"发送失败："+str(e))
-    def ota_timeout(self,mid):
-        if self.ota_mid==mid and not (self.ota_download_ok and self.ota_verify_ok):self.ota_finish(False,"OTA 超时：20 秒内未收到两阶段成功确认")
     def ota_finish(self,success,text):
         if self.ota_window is None or not self.ota_window.winfo_exists():return
+        self.end_request(str(self.ota_mid))
         self.ota_mid=None
         self.ota_status.configure(text=("OTA 成功："+text) if success else ("OTA 升级失败："+text),fg="#4fe0a2" if success else "#ff6b7a")
         for w in self.ota_window.winfo_children():
@@ -654,15 +695,70 @@ class App:
         tk.Button(self.ota_button_bar,text="确认",command=self.close_ota,bg="#266fbd",fg="white",relief="flat",padx=18,pady=7).pack(side="right",padx=(8,24))
     def close_ota(self):
         if self.ota_window is not None and self.ota_window.winfo_exists():self.ota_window.destroy()
+        self.end_request(str(self.ota_mid))
         self.ota_window=None;self.ota_entries={};self.ota_mid=None
-    def write_timeout(self,key,description):
-        sn = key[0]
-        pending=self.pending_writes.pop(key,None)
-        if not pending:return
-        if pending[0]=="gateway":self.set_gateway_status(sn,"网关写入超时（10 秒无 setack）","#ff6b7a")
-        self.event("write",sn+" 写入超时："+description)
-        if self.selected_sn == sn:
-            messagebox.showwarning("写入超时",sn+" "+description+"在 10 秒内没有收到设备确认。")
+
+    def end_request(self,mid):
+        request=self.pending.pop(mid,None)
+        if request:
+            self.root.after_cancel(request["timer"])
+        return request
+
+    def send_request(self,sn,prefix,command,values,kind,label):
+        # 收发和定时器都在 Tk 主线程运行。保留八位以内的数字，避开固件主动上报编号。
+        while True:
+            self.mid_counter=self.mid_counter%99999999+1
+            mid=str(self.mid_counter)
+            if mid not in self.pending:break
+        channel="d2" if prefix=="s2" else "d"
+        key=sn if prefix=="s2" else MQTT_DEVICE_ID
+        expected={"call":("callack",),"set":("setack",),
+                  "ota":("otaDownloadAck","otaVerifyAck")}[command]
+        if command=="call" and kind!="error_read":
+            for old,req in list(self.pending.items()):
+                if req["sn"]==sn and req["channel"]==channel and req["kind"] in ("startup","gateway_read","device_read"):
+                    if kind=="startup" and req["kind"]=="gateway_read":return
+                    self.end_request(old)
+        delay=20000 if command=="ota" else 10000
+        timer=self.root.after(delay,self.request_timeout,mid)
+        self.pending[mid]=dict(sn=sn,channel=channel,expected=expected,kind=kind,label=label,timer=timer)
+        try:
+            self.mqtt.publish(sn,prefix,{"t":command,"d":{key:dict(values,mid=int(mid))}})
+        except Exception:
+            self.end_request(mid)
+            raise
+        return int(mid)
+
+    def request_timeout(self,mid):
+        req=self.pending.pop(mid,None)
+        if not req:return
+        sn,kind=req["sn"],req["kind"]
+        if kind=="ota":
+            if str(self.ota_mid)==mid:
+                self.ota_finish(False,"OTA 超时：20 秒内未收到两阶段成功确认")
+            return
+        if kind=="startup":return
+        text=f"{req['label']}超时（10 秒无应答）"
+        if kind in ("gateway_read","gateway_write","action"):
+            self.set_gateway_status(sn,text,"#ff6b7a")
+        self.event("timeout",sn+" "+text)
+        if self.selected_sn==sn and kind!="error_read":
+            messagebox.showwarning("操作超时",sn+" "+text)
+
+    def ota_reply(self,ack,result):
+        if "fail" in result:
+            failed=result["fail"]
+            reason=", ".join(map(str,failed)) if isinstance(failed,list) else str(failed)
+            self.ota_finish(False,reason or "未提供失败原因")
+        elif result.get("success")=="all":
+            if ack=="otaDownloadAck":self.ota_download_ok=True
+            else:self.ota_verify_ok=True
+            if self.ota_download_ok and self.ota_verify_ok:
+                self.ota_finish(True,"下载确认和校验确认均已收到")
+            else:
+                stage="下载确认已收到，等待校验确认…" if self.ota_download_ok else "校验确认已收到，等待下载确认…"
+                self.ota_status.configure(text=stage,fg="#ffc857")
+
     def message(self,topic,obj,raw):
         parts = topic.split("/")
         if len(parts) != 3 or parts[0] or parts[1] not in ("d", "d2"):
@@ -676,6 +772,24 @@ class App:
         if not isinstance(data, dict) or not isinstance(data.get(key), dict):
             self.event(topic,raw)
             return
+        body=data[key]
+        ack=obj.get("t")
+        mid=str(body.get("mid"))
+        req=self.pending.get(mid)
+        if ack in ("callack","setack","otaDownloadAck","otaVerifyAck"):
+            # 网关启动时会主动发送全量 callack，不能用它确认手动查询。
+            startup=ack=="callack" and parts[1]=="d2" and mid=="123456789"
+            if not startup:
+                if not req or req["sn"]!=sn or req["channel"]!=parts[1] or ack not in req["expected"]:
+                    self.event(topic,raw)
+                    return
+                if ack!="callack":
+                    result=body.get("r")
+                    if not isinstance(result,dict) or ("fail" not in result and result.get("success")!="all"):
+                        self.event(topic,raw)
+                        return
+                if req["kind"]!="ota":
+                    self.end_request(mid)
         if not d.get("online"):
             # 新一轮上线必须等本次网关参数确认点表，允许设备数据先到。
             for key in ("point_table_id", "meter_index", "up_slave_addr", "attached"):
@@ -690,39 +804,23 @@ class App:
                     if points:
                         target = d.setdefault("attached", {}).setdefault(MQTT_DEVICE_ID, {})
                         target.setdefault("points", {}).update(points)
-                elif obj.get("t") == "setack":
-                    result=dev_body.get("r",{});reply_mid=dev_body.get("mid");pending=self.pending_writes.pop((sn,"device",str(reply_mid)),None) if reply_mid is not None else None
-                    if pending:
-                        self.event("write","设备点位写入成功："+pending[1] if result.get("success")=="all" else "设备点位写入失败："+str(result))
+                elif ack=="setack":
+                    success="fail" not in result and result.get("success")=="all"
+                    self.event("write",sn+" "+req["label"]+(" 写入成功" if success else " 写入失败："+str(result)))
         else:
-            body=data.get(sn,{})
-            if obj.get("t") in ("otaDownloadAck","otaVerifyAck"):
-                reply_mid=body.get("mid") if isinstance(body,dict) else None
-                if self.ota_mid is not None and sn==self.ota_sn and str(reply_mid)==str(self.ota_mid):
-                    result=body.get("r",{}) if isinstance(body,dict) else {}
-                    failed=result.get("fail") if isinstance(result,dict) else None
-                    if failed:
-                        reason=", ".join(str(x) for x in failed) if isinstance(failed,list) else str(failed)
-                        self.root.after(0,lambda reason=reason:self.ota_finish(False,reason))
-                    elif isinstance(result,dict) and result.get("success")=="all":
-                        if obj.get("t")=="otaDownloadAck":self.ota_download_ok=True
-                        else:self.ota_verify_ok=True
-                        if self.ota_download_ok and self.ota_verify_ok:self.root.after(0,lambda:self.ota_finish(True,"下载确认和校验确认均已收到"))
-                        elif self.ota_window is not None and self.ota_window.winfo_exists():
-                            stage="下载确认已收到，等待校验确认…" if self.ota_download_ok else "校验确认已收到，等待下载确认…"
-                            self.root.after(0,lambda stage=stage:self.ota_status.configure(text=stage,fg="#ffc857"))
-            elif obj.get("t")=="setack":
-                result=body.get("r",{}) if isinstance(body,dict) else {}
-                reply_mid=body.get("mid") if isinstance(body,dict) else None;pending=self.pending_writes.pop((sn,"gateway",str(reply_mid)),None) if reply_mid is not None else None
-                if pending:
-                    if result.get("success")=="all": self.set_gateway_status(sn,"网关参数写入成功","#4fe0a2")
-                    else:
-                        self.set_gateway_status(sn,"网关参数写入失败："+str(result),"#ff6b7a")
-                        self.query_last_error(sn)
-            elif obj.get("t") in ("callack","change","real"):
-                if obj["t"] == "callack" and str(body.get("mid")) == self.gateway_reads.get(sn):
-                    self.gateway_reads.pop(sn, None)
-                if sn not in self.gateway_reads:
+            if ack in ("otaDownloadAck","otaVerifyAck"):
+                if str(self.ota_mid)==mid and self.ota_sn==sn:
+                    self.ota_reply(ack,result)
+            elif ack=="setack":
+                success="fail" not in result and result.get("success")=="all"
+                label="网关参数写入" if req["kind"]=="gateway_write" else req["label"]+"指令"
+                if success:self.set_gateway_status(sn,label+"已确认","#4fe0a2")
+                else:
+                    self.set_gateway_status(sn,label+"失败："+str(result),"#ff6b7a")
+                    self.query_last_error(sn)
+            elif ack in ("callack","change","real"):
+                waiting=any(r["sn"]==sn and r["kind"]=="gateway_read" for r in self.pending.values())
+                if not waiting and not (ack=="callack" and req and req["kind"]=="error_read"):
                     self.set_gateway_status(sn,"网关参数已更新 · "+time.strftime("%H:%M:%S"),"#4fe0a2")
             old_table=str(d.get("point_table_id", ""))
             for tag,item in body.items():
@@ -747,10 +845,11 @@ class App:
 
     def forget_gateway(self, sn):
         self.gateway_messages.pop(sn, None)
-        self.gateway_reads.pop(sn, None)
-        for key in list(self.pending_writes):
-            if key[0] == sn:
-                self.pending_writes.pop(key)
+        for mid,req in list(self.pending.items()):
+            if req["sn"]==sn:
+                if req["kind"]=="ota":
+                    self.ota_finish(False,"网关已删除或更换 SN，无法继续确认升级结果")
+                self.end_request(mid)
 
     def add(self):
         w=tk.Toplevel(self.root);w.title("添加设备");w.configure(bg="#0d1b2d");w.geometry("400x210")
@@ -820,41 +919,23 @@ class App:
     def call(self):
         if not self.devices:return
         sn = self.devices[self.selected]["sn"]
-        mid = int(time.time()*1000)%100000000
-        self.gateway_reads[sn] = str(mid)
         self.set_gateway_status(sn,"正在读取网关参数…","#ffc857")
-        try:
-            self.mqtt.publish(sn,"s2",{"t":"call","d":{sn:{"ts":[],"mid":mid}}})
-        except Exception as exc:
-            self.gateway_reads.pop(sn, None)
-            self.set_gateway_status(sn,"读取发送失败："+str(exc),"#ff6b7a")
-            return
-        self.root.after(10000,lambda:self.gateway_timeout(sn,str(mid)))
+        try:self.send_request(sn,"s2","call",{"ts":[]},"gateway_read","读取网关参数")
+        except Exception as exc:self.set_gateway_status(sn,"读取发送失败："+str(exc),"#ff6b7a")
     def query_last_error(self,sn):
-        """写入失败后自动读取设备保存在运行态中的最后错误。"""
-        try:
-            self.mqtt.publish(sn,"s2",{"t":"call","d":{sn:{"ts":["sys_last_error"],"mid":int(time.time()*1000)%100000000}}})
+        try:self.send_request(sn,"s2","call",{"ts":["sys_last_error"]},"error_read","读取最近一次错误")
         except Exception as e:self.event("read","读取 sys_last_error 失败："+str(e))
     def query_all_gateways(self):
         for d in self.devices:
-            try:self.mqtt.publish(d["sn"],"s2",{"t":"call","d":{d["sn"]:{"ts":[],"mid":int(time.time())%10000}}})
-            except Exception:pass
-    def gateway_timeout(self,sn,mid):
-        if self.gateway_reads.get(sn) != mid:
-            return
-        self.gateway_reads.pop(sn)
-        self.set_gateway_status(sn,"网关没有响应（超时 10 秒）","#ff6b7a")
-        if self.selected_sn == sn:
-            messagebox.showwarning("读取超时",sn+" 在 10 秒内没有返回参数，请检查 MQTT 连接或设备状态。")
+            try:self.send_request(d["sn"],"s2","call",{"ts":[]},"startup","启动查询")
+            except Exception as exc:self.event("read",d["sn"]+" 启动查询失败："+str(exc))
     def call_device(self):
         if not self.devices or self.selected_dev is None:return
         self.refresh_devices()
     def refresh_devices(self):
         if not self.devices:return
         d=self.devices[self.selected]
-        mid=int(time.time()*1000)%100000000
-        body={MQTT_DEVICE_ID:{"ts":[],"mid":mid}}
-        try:self.mqtt.publish(d["sn"],"s",{"t":"call","d":body})
+        try:self.send_request(d["sn"],"s","call",{"ts":[]},"device_read","读取设备全量")
         except Exception as e:messagebox.showerror("读取失败",str(e))
 if __name__ == "__main__":
     root=tk.Tk();App(root);root.mainloop()
