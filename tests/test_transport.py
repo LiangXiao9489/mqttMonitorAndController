@@ -42,14 +42,14 @@ class Transport(unittest.TestCase):
         frames=[x.args[0] for x in self.sock.sendall.call_args_list]
         self.assertEqual(frames.count(packet(192)),2)
         self.assertIn(packet(64,b"\0\5"),frames)
-        self.app.root.after.assert_any_call(0,self.app.message,"/d/A",{"t":"real"},'{"t":"real"}')
-        self.assertEqual(self.app.root.after.call_count,2)
+        self.app.post.assert_any_call(0,self.app.message,"/d/A",{"t":"real"},'{"t":"real"}')
+        self.assertEqual(self.app.post.call_count,2)
 
     def test_reject(self):
         self.sock.recv.side_effect=[conn,packet(144,b"\0\1\1\x80")]
         with self.assertRaisesRegex(ConnectionError,"订阅失败"):
             self.client.session(self.sock,0)
-        self.app.root.after.assert_not_called()
+        self.app.post.assert_not_called()
         with self.assertRaises(RuntimeError):self.client.publish("A","s2",{})
 
     def test_reconnect(self):
@@ -62,5 +62,5 @@ class Transport(unittest.TestCase):
         with patch("socket.create_connection",return_value=self.sock),patch("time.sleep",side_effect=retry):
             self.client.run()
         self.assertEqual([x.args[0][0] for x in self.sock.sendall.call_args_list],[16,130,16,130])
-        for call in self.app.root.after.call_args_list:call.args[1]()
+        for call in self.app.post.call_args_list:call.args[1]()
         self.app.query_all_gateways.assert_not_called()

@@ -32,6 +32,38 @@ class RequestTests(unittest.TestCase):
         body = {sn if channel=="d2" else "1": dict(values, mid=mid)}
         self.a.message(f"/{channel}/{sn}", dict(t=ack,d=body), "test")
 
+    def test_live_view(self):
+        a=self.a
+        self.reply("123456789","callack",point_table_id={"v":"2"})
+        a.tree.selection_set("d:0:1")
+        a.select()
+        def report(v):
+            a.message("/d/0",{"t":"real","d":{"1":{"cool_set_temp":{"v":v},"heat_set_temp":{"v":v}}}},"test")
+        report("12")
+        a.root.update_idletasks()
+        label,_,_,entry,_=a.point_widgets["cool_set_temp"]
+        self.assertEqual(entry.get(),"12")
+        entry.delete(0,"end")
+        entry.insert(0,"888")
+        entry.icursor(1)
+        a.points_canvas.yview_moveto(.4)
+        before=a.points_canvas.yview()
+        self.assertGreater(before[0],0)
+        for i in range(50):a.post(0,report,str(i))
+        a.drain_ui()
+        a.root.update_idletasks()
+        self.assertEqual(before,a.points_canvas.yview())
+        self.assertEqual(entry.index("insert"),1)
+        self.assertEqual(entry.get(),"888")
+        self.assertEqual(label["text"],"49")
+        self.assertEqual(a.point_widgets["heat_set_temp"][3].get(),"49")
+        self.reply("123456789","callack",point_table_id={"v":"7"})
+        self.assertFalse(entry.winfo_exists())
+        self.assertEqual(set(a.point_widgets),{"freq_fb","freq_sp"})
+        self.reply("123456789","callack",point_table_id={"v":"9999"})
+        self.assertTrue(a.info.winfo_manager())
+        self.assertFalse(a.point_widgets)
+
     def test_reads(self):
         a=self.a
         with patch("time.time",return_value=123456):

@@ -116,7 +116,7 @@ class MQTT:
             expected=None
             next_ping=time.monotonic()+30
             self.app.event("broker",f"已连接 {BROKER}:{PORT}")
-            if topics:self.app.root.after(500,lambda:self.app.query_all_gateways() if self.sock is s else None)
+            if topics:self.app.post(500,lambda:self.app.query_all_gateways() if self.sock is s else None)
 
     def receive(self,s,k,d):
         qos=(k>>1)&3
@@ -132,7 +132,7 @@ class MQTT:
         except (ValueError,RecursionError) as exc:
             self.app.event(topic,"JSON 解析失败: "+str(exc))
             return
-        self.app.root.after(0,self.app.message,topic,obj,raw)
+        self.app.post(0,self.app.message,topic,obj,raw)
 
     def reconnect_subscribe(self):
         with self.lock:
@@ -161,6 +161,10 @@ class App:
         self.root=root; root.title("MQTTX Control Room"); root.geometry("1600x1100"); root.minsize(980,650)
         self.devices=self.load(); self.ota_profile=self.load_ota_profile(); self.selected=0; self.selected_dev=None; self.suppress_auto_read=False; self.vars={}; self.point_tables=self.load_point_tables()
         self.style=ttk.Style(); self.style.theme_use("clam"); self.style.configure("Treeview",rowheight=34,background="#102238",foreground="#e9f2fb",fieldbackground="#102238"); self.style.configure("TButton",padding=8)
+        self.ui_queue=queue.Queue()
+        self.point_widgets={}
+        self.point_layout=None
+        self.root.after(20,self.drain_ui)
         self.build(); self.mqtt=MQTT(self); self.mqtt.start()
         self.root.after(5000,self.check_online)
     def load(self):
@@ -391,7 +395,25 @@ class App:
             self.split.sashpos(0,max(300,width-260))
         except tk.TclError:
             pass
-    def event(self,a,b):self.root.after(0,lambda:self.logline(a,b))
+    def post(self,delay,callback,*args):
+        self.ui_queue.put((delay,callback,args))
+
+    def drain_ui(self):
+        try:
+            for _ in range(64):
+                try:delay,callback,args=self.ui_queue.get_nowait()
+                except queue.Empty:break
+                if delay:self.root.after(delay,callback,*args)
+                else:callback(*args)
+        finally:
+            self.root.after(20 if self.ui_queue.empty() else 1,self.drain_ui)
+
+    def event(self,a,b):self.post(0,self.logline,a,b)
+
+    @staticmethod
+    def update_label(widget,text,fg=None):
+        if str(widget["text"])!=text:widget.configure(text=text)
+        if fg and widget["fg"]!=fg:widget.configure(fg=fg)
     def logline(self,a,b):
         if self.log_has_entries:self.log.insert("end","\n"+"─"*max(20,int(self.log.winfo_width()/8))+"\n")
         self.log.insert("end",time.strftime("%H:%M:%S")+"  "+a+"  "+b+"\n");self.log_has_entries=True;self.log.see("end")
@@ -440,7 +462,8 @@ class App:
             values = ("网关 · " + d.get("name",""), d["sn"], "在线" if online else "离线")
             tags = ("online" if online else "offline",)
             if self.tree.exists(gid):
-                self.tree.item(gid, values=values, tags=tags)
+                if tuple(self.tree.item(gid,"values"))!=values or tuple(self.tree.item(gid,"tags"))!=tags:
+                    self.tree.item(gid, values=values, tags=tags)
             else:
                 self.tree.insert("", "end", iid=gid, values=values, tags=tags, open=True)
             number = self.device_table(d)
@@ -453,7 +476,8 @@ class App:
             count = len(self.point_rows(d, number))
             values = ("  └ " + name, "上位机对网关地址=" + address, f"{count} 点")
             if self.tree.exists(child):
-                self.tree.item(child, values=values)
+                if tuple(self.tree.item(child,"values"))!=values:
+                    self.tree.item(child, values=values)
             else:
                 self.tree.insert(gid, "end", iid=child, values=values)
 
@@ -474,7 +498,7 @@ class App:
         self.selected_sn = d["sn"]
         self.selected_dev = ident[2] if ident[0] == "d" else None
         text, color = self.gateway_messages.get(self.selected_sn, ("尚未读取网关参数", "#89a0b8"))
-        self.gateway_status.configure(text=text, fg=color)
+        self.update_label(self.gateway_status,text,color)
         number = self.device_table(d)
         if number is None:
             self.selected_dev = None
@@ -486,35 +510,40 @@ class App:
             elif d.get("online") and number is None and str(d.get("point_table_id") or "") not in ("", "9999"):
                 detail += f"  ·  未安装或无效的点表 {d['point_table_id']}"
             self.meta.configure(text=d["sn"]+"  ·  "+detail)
-            self.config_button.pack(side="right",padx=(8,18))
-            self.info.pack_forget();self.gateway_toolbar.pack_forget()
-            self.gateway_toolbar.pack(fill="x",pady=(0,8))
-            self.info.pack(fill="x")
-            self.gateway_editor.pack_forget();self.gateway_actions.pack_forget();self.control_bar.pack_forget()
-            self.points_title.pack_forget();self.points_area.pack_forget();self.control_bar.pack_forget()
-            if d.get("online"):
-                for k,v in self.fields.items():v.configure(text=str(d.get(k,"—")),fg="#e7f0fb")
-            else:
-                for v in self.fields.values():v.configure(text="—",fg="#89a0b8")
-            reboot=str(d.get("sys_need_reboot","0")) in ("1","true","True")
-            self.fields["sys_need_reboot"].configure(fg="#ff6b7a" if reboot else "#4fe0a2",text="需要重启" if reboot else "不需要")
-            self.fields["point_table_id"].configure(fg="#ff6b7a" if str(d.get("point_table_id",""))=="9999" else "#e7f0fb")
-            last_error=str(d.get("sys_last_error","") or "")
-            self.fields["sys_last_error"].configure(fg="#ff6b7a" if last_error else "#4fe0a2",text=("最近一次错误："+last_error) if last_error else "无错误")
-            for tag,ent in self.gateway_entries.items():ent.delete(0,"end");ent.insert(0,str(d.get(tag,"")) if d.get("online") else "")
+            if not self.info.winfo_manager():
+                self.config_button.pack(side="right",padx=(8,18))
+                self.info.pack_forget();self.gateway_toolbar.pack_forget()
+                self.gateway_toolbar.pack(fill="x",pady=(0,8))
+                self.info.pack(fill="x")
+                self.gateway_editor.pack_forget();self.gateway_actions.pack_forget();self.control_bar.pack_forget()
+                self.points_title.pack_forget();self.points_area.pack_forget();self.control_bar.pack_forget()
+            for tag,widget in self.fields.items():
+                value=str(d.get(tag,"—"))
+                color="#e7f0fb"
+                if not d.get("online"):
+                    value,color="—","#89a0b8"
+                elif tag=="sys_need_reboot":
+                    reboot=value.lower() in ("1","true")
+                    value,color=("需要重启","#ff6b7a") if reboot else ("不需要","#4fe0a2")
+                elif tag=="sys_last_error":
+                    error=str(d.get(tag,"") or "")
+                    value,color=("最近一次错误："+error,"#ff6b7a") if error else ("无错误","#4fe0a2")
+                elif tag=="point_table_id" and value=="9999":
+                    color="#ff6b7a"
+                self.update_label(widget,value,color)
         else:
             dev=d.get("attached",{}).get(self.selected_dev,{})
-            self.title.configure(text="挂载设备 · " + self.device_name(d, number))
-            self.meta.configure(text=d["sn"]+"  ·  点位数量 "+str(len(self.point_rows(d, number))))
-            self.info.pack_forget()
-            self.gateway_editor.pack_forget()
-            self.gateway_actions.pack_forget()
-            self.config_button.pack_forget()
-            self.gateway_toolbar.pack_forget()
-            self.query_button.configure(text="读取设备全量",command=self.call_device)
-            self.refresh_devices_button.pack_forget()
-            self.points_title.pack(anchor="w",pady=(16,6));self.points_area.pack(fill="x");self.control_bar.pack(fill="x",pady=16)
-            for k,v in self.fields.items():v.configure(text=str(dev.get("points",{}).get(k,"—")))
+            self.update_label(self.title,"挂载设备 · " + self.device_name(d, number))
+            self.update_label(self.meta,d["sn"]+"  ·  点位数量 "+str(len(self.point_rows(d, number))))
+            if not self.points_area.winfo_manager() or self.point_layout is None:
+                self.info.pack_forget()
+                self.gateway_editor.pack_forget()
+                self.gateway_actions.pack_forget()
+                self.config_button.pack_forget()
+                self.gateway_toolbar.pack_forget()
+                self.query_button.configure(text="读取设备全量",command=self.call_device)
+                self.refresh_devices_button.pack_forget()
+                self.points_title.pack(anchor="w",pady=(16,6));self.points_area.pack(fill="x");self.control_bar.pack(fill="x",pady=16)
             self.render_points(dev.get("points",{}),self.selected_dev,d["sn"])
         if self.selected_dev is None:self.render_points({},None,d["sn"])
     def force_tree_click(self,event):
@@ -527,12 +556,17 @@ class App:
         else:
             self.tree.selection_set(iid);self.select()
     def render_points(self,points,dev_id,sn):
-        for w in self.points_frame.winfo_children():w.destroy()
-        if dev_id is None:
-            tk.Label(self.points_frame,text="选择左侧的挂载设备查看点位卡片",fg="#89a0b8",bg="#07111f").pack(anchor="w")
+        table_id=self.device_table(self.devices[self.selected]) if dev_id else None
+        order=self.point_rows(self.devices[self.selected],table_id)
+        layout=(sn,dev_id,table_id,tuple(order))
+        if self.point_layout==layout:
+            self.update_points(points)
             return
-        table_id = self.device_table(self.devices[self.selected])
-        order = self.point_rows(self.devices[self.selected], table_id)
+        self.point_layout=layout
+        self.point_widgets.clear()
+        for w in self.points_frame.winfo_children():w.destroy()
+        self.points_canvas.yview_moveto(0)
+        if dev_id is None:return
         fallback = table_id is not None and table_id not in self.point_tables
         self.points_title.configure(
             text=f"点表 {table_id} 未安装 · 通用只读模式" if fallback else "设备点位仪表盘",
@@ -541,19 +575,39 @@ class App:
             tk.Label(self.points_frame, text="等待设备上报，也可以点击下方“读取设备全量”。",
                      fg="#89a0b8", bg="#07111f").pack(anchor="w", pady=8)
         for tag,rw,label in order:
-            item=points.get(tag,{}) if isinstance(points.get(tag,{}),dict) else {"v":points.get(tag,"—")}
-            if rw == "w" and tag in self.table_metadata[table_id].get("unpolled", []):
-                item = {}
+            unpolled=rw=="w" and tag in self.table_metadata[table_id].get("unpolled",[])
             card=tk.Frame(self.points_frame,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1);card.pack(fill="x",pady=4)
             tk.Label(card,text=tag if fallback else f"{label}（{tag}）",fg="#e7f0fb",bg="#10243a",font=("Segoe UI",10,"bold"),width=28,anchor="w").pack(side="left",padx=(14,8),pady=12)
-            tk.Label(card,text="值",fg="#89a0b8",bg="#10243a").pack(side="left",padx=(8,3));tk.Label(card,text=str(item.get("v","—")),fg="#e7f0fb",bg="#10243a",font=("Segoe UI",13,"bold"),width=16,anchor="w").pack(side="left")
-            tk.Label(card,text="q="+str(item.get("q","—")),fg="#54d6ff",bg="#10243a",width=8,anchor="w").pack(side="left");tk.Label(card,text="t="+str(item.get("t","—")),fg="#89a0b8",bg="#10243a",width=18,anchor="w").pack(side="left")
+            tk.Label(card,text="值",fg="#89a0b8",bg="#10243a").pack(side="left",padx=(8,3))
+            val=tk.Label(card,fg="#e7f0fb",bg="#10243a",font=("Segoe UI",13,"bold"),width=16,anchor="w")
+            quality=tk.Label(card,fg="#54d6ff",bg="#10243a",width=8,anchor="w")
+            stamp=tk.Label(card,fg="#89a0b8",bg="#10243a",width=18,anchor="w")
+            for widget in (val,quality,stamp):widget.pack(side="left")
+            ent=None
             writable=rw in ("rw","w")
             access={"w":"只写","rw":"可写","r":"只读"}[rw]
             tk.Label(card,text=access,fg="#4fe0a2" if writable else "#89a0b8",bg="#10243a",font=("Segoe UI",9,"bold"),width=8).pack(side="left")
             if writable:
-                ent=tk.Entry(card,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=14);ent.pack(side="left",padx=6);ent.insert(0,str(item.get("v","")))
+                ent=tk.Entry(card,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=14);ent.pack(side="left",padx=6)
+                ent.auto_value=""
                 tk.Button(card,text="写入",command=lambda t=tag,e=ent:self.write_point(sn,t,e.get()),bg="#266fbd",fg="white",relief="flat",padx=10).pack(side="left",padx=4)
+            self.point_widgets[tag]=(val,quality,stamp,ent,unpolled)
+        self.update_points(points)
+
+    def update_points(self,points):
+        for tag,(val,quality,stamp,entry,unpolled) in self.point_widgets.items():
+            item={} if unpolled else points.get(tag,{})
+            if not isinstance(item,dict):item={"v":item}
+            self.update_label(val,str(item.get("v","—")))
+            self.update_label(quality,"q="+str(item.get("q","—")))
+            self.update_label(stamp,"t="+str(item.get("t","—")))
+            if entry is None or unpolled:continue
+            value=str(item.get("v",""))
+            if value!=entry.auto_value and entry.get()==entry.auto_value and entry.focus_get()!=entry:
+                entry.delete(0,"end")
+                entry.insert(0,value)
+                entry.auto_value=value
+
     def write_point(self,sn,tag,value):
         gateway = next((d for d in self.devices if d["sn"] == sn), None)
         number = self.device_table(gateway) if gateway else None
