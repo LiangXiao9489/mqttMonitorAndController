@@ -1,7 +1,7 @@
 {
   "table_id": 6,
   "name": "温度传感器",
-  "version": "legacy",
+  "version": "EPM_temp_sensor_1.0.0",
   "points": [
     {
       "tag": "temp",

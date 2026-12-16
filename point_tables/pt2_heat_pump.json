@@ -1,7 +1,7 @@
 {
   "table_id": 2,
   "name": "热泵",
-  "version": "legacy",
+  "version": "EPM_heat_pump_2.0.0",
   "points": [
     {
       "tag": "unit_state",
@@ -103,5 +103,10 @@
       "rw": "r",
       "label": "return_temp_up"
     }
+  ],
+  "unpolled": [
+    "power_on_cmd",
+    "power_off_cmd",
+    "reset_cmd"
   ]
 }

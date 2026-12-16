@@ -1,77 +1,27 @@
 {
   "table_id": 1,
-  "name": "演示设备",
-  "version": "legacy",
+  "name": "EHV 循环泵",
+  "version": "EHV_circulating_pump_1.0.0",
   "points": [
     {
-      "tag": "something1",
-      "rw": "rw",
-      "label": "something1"
-    },
-    {
-      "tag": "coilDemo",
-      "rw": "rw",
-      "label": "coilDemo"
-    },
-    {
-      "tag": "multiInputReg",
+      "tag": "run_state_fb",
       "rw": "r",
-      "label": "multiInputReg"
+      "label": "运行反馈"
     },
     {
-      "tag": "multiHoldingReg",
+      "tag": "fault_alarm",
+      "rw": "r",
+      "label": "故障反馈"
+    },
+    {
+      "tag": "onoff_src_stat",
+      "rw": "r",
+      "label": "就地/远控状态"
+    },
+    {
+      "tag": "onoff_cmd",
       "rw": "rw",
-      "label": "multiHoldingReg"
-    },
-    {
-      "tag": "deviceSn",
-      "rw": "r",
-      "label": "deviceSn"
-    },
-    {
-      "tag": "something2",
-      "rw": "rw",
-      "label": "something2"
-    },
-    {
-      "tag": "something3",
-      "rw": "rw",
-      "label": "something3"
-    },
-    {
-      "tag": "coilDemo2",
-      "rw": "rw",
-      "label": "coilDemo2"
-    },
-    {
-      "tag": "coilDemo3",
-      "rw": "rw",
-      "label": "coilDemo3"
-    },
-    {
-      "tag": "discreteInputA",
-      "rw": "r",
-      "label": "discreteInputA"
-    },
-    {
-      "tag": "discreteInputB",
-      "rw": "r",
-      "label": "discreteInputB"
-    },
-    {
-      "tag": "discreteInputC",
-      "rw": "r",
-      "label": "discreteInputC"
-    },
-    {
-      "tag": "discreteInputD",
-      "rw": "r",
-      "label": "discreteInputD"
-    },
-    {
-      "tag": "测试机组状态",
-      "rw": "r",
-      "label": "测试机组状态"
+      "label": "启停长指令（1=启动/0=停止）"
     }
   ]
 }
