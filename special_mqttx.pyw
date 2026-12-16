@@ -1,9 +1,27 @@
 import json, os, queue, re, socket, struct, threading, time, tkinter as tk
 import tempfile
+from collections import deque
 from urllib.parse import urlsplit
 from tkinter import ttk, messagebox
 
 BROKER="broker.emqx.io"; PORT=1883
+LOG_LIMIT=1000
+
+def save_json(path,data):
+    temp=None
+    try:
+        with tempfile.NamedTemporaryFile("w",dir=os.path.dirname(path),encoding="utf-8",delete=False) as f:
+            temp=f.name
+            json.dump(data,f,ensure_ascii=False,indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp,path)
+    except Exception:
+        if temp:
+            try:os.unlink(temp)
+            except OSError:pass
+        raise
+
 MQTT_DEVICE_ID = "1"  # 单设备模式的逻辑编号，与两侧 Modbus 地址无关
 BASE=os.path.dirname(os.path.abspath(__file__)); CFG=os.path.join(BASE,"devices.json"); OTA_CFG=os.path.join(BASE,"ota_profile.json")
 
@@ -183,17 +201,31 @@ class App:
         except (OSError,ValueError) as exc:
             messagebox.showerror("读取网关名单失败",f"{CFG}\n{exc}\n请修复名单后重新启动，原文件未被覆盖。")
             raise SystemExit(1)
-    def save(self):
-        records=[{"name":d["name"],"sn":d["sn"]} for d in self.devices]
-        with open(CFG,"w",encoding="utf-8") as f:
-            json.dump(records,f,ensure_ascii=False,indent=2)
+    def save(self,devices):
+        records=[{"name":d["name"],"sn":d["sn"]} for d in devices]
+        try:save_json(CFG,records)
+        except (OSError,ValueError) as exc:
+            messagebox.showerror("网关名单保存失败",f"{CFG}\n{exc}\n本次修改未生效。")
+            return False
+        return True
     def load_ota_profile(self):
+        self.ota_file_error=None
         try:
-            data=json.load(open(OTA_CFG,encoding="utf-8"))
-            if isinstance(data,dict) and isinstance(data.get("profiles"),list):return data
+            with open(OTA_CFG,encoding="utf-8-sig") as f:data=json.load(f)
+            if isinstance(data,dict) and "profiles" in data:
+                profiles=data["profiles"]
+                if not isinstance(profiles,list) or any(
+                    not isinstance(p,dict) or not all(k in p for k in ("version","url","size","crc"))
+                    for p in profiles):
+                    raise ValueError("固件列表格式错误或字段缺失")
+                return data
             if isinstance(data,dict) and any(data.get(k) for k in ("url","size","crc")):
                 return {"profiles":[{"version":"未命名","url":str(data.get("url","")),"size":str(data.get("size","")),"crc":str(data.get("crc",""))}],"last_selected":"未命名"}
-        except:pass
+            raise ValueError("无法识别固件列表格式")
+        except FileNotFoundError:pass
+        except (OSError,ValueError) as exc:
+            self.ota_file_error=str(exc)
+            messagebox.showwarning("固件列表读取失败",f"{OTA_CFG}\n{exc}\n已保留原文件，请修复后重新打开 OTA。")
         return {"profiles":[],"last_selected":""}
     def validate_ota(self,values,parent):
         url,size,crc=values["url"],values["size"],values["crc"]
@@ -383,7 +415,8 @@ class App:
         self.raw_title=tk.Label(raw_header,text="原始消息流",fg="#e7f0fb",bg="#06101b",font=("Segoe UI",13,"bold"));self.raw_title.pack(side="left")
         tk.Button(raw_header,text="清屏",command=self.clear_log,bg="#26384b",fg="#e7f0fb",relief="flat",padx=8,pady=3).pack(side="right")
         self.log=tk.Text(raw_panel,bg="#06101b",fg="#9eb8cf",insertbackground="white",height=10,relief="flat",font=("Consolas",10));self.log.pack(fill="both",expand=True,padx=10,pady=(4,10))
-        self.log_has_entries=False
+        self.log_lines=deque()
+        self.log.configure(state="disabled")
         self.refresh()
     def resize_raw_panel(self,event=None):
         width=self.split.winfo_width()
@@ -415,13 +448,24 @@ class App:
         if str(widget["text"])!=text:widget.configure(text=text)
         if fg and widget["fg"]!=fg:widget.configure(fg=fg)
     def logline(self,a,b):
-        if self.log_has_entries:self.log.insert("end","\n"+"─"*max(20,int(self.log.winfo_width()/8))+"\n")
-        self.log.insert("end",time.strftime("%H:%M:%S")+"  "+a+"  "+b+"\n");self.log_has_entries=True;self.log.see("end")
+        record=time.strftime("%H:%M:%S")+"  "+a+"  "+b+"\n"
+        self.log.configure(state="normal")
+        if self.log_lines:self.log.insert("end","\n"+"─"*max(20,int(self.log.winfo_width()/8))+"\n")
+        self.log.insert("end",record)
+        self.log_lines.append(record.count("\n"))
+        if len(self.log_lines)>LOG_LIMIT:
+            # 删除整条消息及后面的两行分隔符，保留多行 JSON 的完整性。
+            self.log.delete("1.0",f"{self.log_lines.popleft()+3}.0")
+        self.log.configure(state="disabled")
+        self.log.see("end")
         if a=="broker":
             if "已连接" in b:self.status.configure(text="● 已连接 MQTT 服务器",fg="#4fe0a2")
             elif "连接失败" in b or "正在重新订阅" in b:self.status.configure(text="● 正在连接 MQTT 服务器",fg="#ffc857")
     def clear_log(self):
-        self.log.delete("1.0","end");self.log_has_entries=False
+        self.log.configure(state="normal")
+        self.log.delete("1.0","end")
+        self.log.configure(state="disabled")
+        self.log_lines.clear()
     def device_table(self, d):
         if not d.get("online"):
             return None
@@ -732,6 +776,9 @@ class App:
         try:self.send_request(sn,"s2","set",{"sys_action":action},"action",title)
         except Exception as e:messagebox.showerror("操作失败",str(e))
     def open_ota(self,target=None):
+        if getattr(self,"ota_file_error",None):
+            self.ota_profile=self.load_ota_profile()
+            if self.ota_file_error:return
         target=target or self.current_target()
         if not target or not self.valid_target(target):return
         for window in (self.ota_window,getattr(self,"firmware_manager",None)):
@@ -793,11 +840,8 @@ class App:
             self.store_profile(vals,win,index)
         bar=tk.Frame(win,bg="#07111f");bar.pack(fill="x",padx=18);tk.Button(bar,text="保存修改",command=save_edit,bg="#266fbd",fg="white",relief="flat",padx=14,pady=7).pack(side="left");tk.Button(bar,text="返回",command=win.destroy,bg="#38536b",fg="white",relief="flat",padx=14,pady=7).pack(side="left",padx=8)
     def save_ota_file(self,data,parent):
-        try:
-            with tempfile.NamedTemporaryFile("w",dir=BASE,encoding="utf-8",delete=False) as f:
-                json.dump(data,f,ensure_ascii=False,indent=2)
-            os.replace(f.name,OTA_CFG)
-        except OSError as exc:
+        try:save_json(OTA_CFG,data)
+        except (OSError,ValueError) as exc:
             messagebox.showerror("固件信息保存失败",str(exc),parent=parent)
             return False
         self.ota_profile=data
@@ -1041,7 +1085,9 @@ class App:
             if len(x)!=16 or any(c not in "0123456789ABCDEF" for c in x):return messagebox.showerror("错误","SN 格式不正确")
             if any(d["sn"] == x for d in self.devices):
                 return messagebox.showerror("错误","该 SN 已存在",parent=w)
-            self.devices.append({"name":name.get().strip() or "新设备","sn":x,"online":False,"points":{}});self.save();self.refresh();self.mqtt.reconnect_subscribe();w.destroy()
+            new={"name":name.get().strip() or "新设备","sn":x,"online":False,"points":{}}
+            if not self.save(self.devices+[new]):return
+            self.devices.append(new);self.refresh();self.mqtt.reconnect_subscribe();w.destroy()
         tk.Button(w,text="保存",command=ok,bg="#266fbd",fg="white",relief="flat",padx=20,pady=7).pack(pady=18)
     def selected_gateway_index(self):
         s=self.tree.selection()
@@ -1062,14 +1108,15 @@ class App:
             if any(x is not d and x["sn"]==new_sn for x in self.devices):
                 return messagebox.showerror("错误","该 SN 已存在",parent=w)
             old_sn = d["sn"]
+            new_name=name.get().strip() or "新设备"
+            if not self.save([dict(sn=new_sn,name=new_name) if item is d else item for item in self.devices]):return
             if old_sn != new_sn:
                 self.forget_gateway(old_sn)
                 d.clear()
                 d.update(sn=new_sn, online=False)
                 if self.selected_sn == old_sn:
                     self.selected_sn, self.selected_dev = new_sn, None
-            d["name"] = name.get().strip() or "新设备"
-            self.save()
+            d["name"] = new_name
             self.refresh()
             self.refresh_live_view(new_sn)
             if old_sn != new_sn:
@@ -1081,11 +1128,11 @@ class App:
         if idx is None or idx>=len(self.devices):return messagebox.showinfo("提示","请先选择一个网关")
         d=self.devices[idx]
         if not messagebox.askyesno("确认删除","确定从设备列表删除网关“"+d.get("name",d.get("sn",""))+"”及其挂载设备吗？"):return
+        if not self.save([item for item in self.devices if item is not d]):return
         self.devices.pop(idx)
         self.forget_gateway(d["sn"])
         self.selected=0
         self.selected_sn=self.selected_dev=None
-        self.save()
         self.refresh()
         if self.devices:
             self.tree.selection_set("g:"+self.devices[0]["sn"])

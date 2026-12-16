@@ -64,6 +64,22 @@ class RequestTests(unittest.TestCase):
         self.assertTrue(a.info.winfo_manager())
         self.assertFalse(a.point_widgets)
 
+    def test_log_limit(self):
+        a=self.a
+        a.clear_log()
+        for i in range(1004):
+            a.logline("/d/A",f"record-{i}\nend-{i}")
+        text=a.log.get("1.0","end-1c")
+        self.assertEqual(len(a.log_lines),1000)
+        self.assertEqual(text.count("record-"),1000)
+        self.assertEqual(text.count("─\n"),999)
+        self.assertIn("record-4\nend-4",text.split("─")[0])
+        self.assertTrue(text.endswith("end-1003\n"))
+        a.clear_log()
+        a.logline("broker","test")
+        self.assertNotIn("─",a.log.get("1.0","end"))
+        self.assertEqual(len(a.log_lines),1)
+
     def test_reads(self):
         a=self.a
         with patch("time.time",return_value=123456):
