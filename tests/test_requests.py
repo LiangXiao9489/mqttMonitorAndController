@@ -15,7 +15,8 @@ class RequestTests(unittest.TestCase):
         m["MQTT"].start = Mock()
         app.load = lambda _: [dict(sn=str(i), name=str(i), online=False) for i in range(30)]
         app.load_ota_profile = lambda _: dict(profiles=[dict(version="v1", size="100", crc="12345678", url="http://example.invalid")])
-        app.save = app.save_ota_file = app.save_ota_profile = Mock()
+        app.save = Mock()
+        app.save_ota_file = Mock(return_value=True)
         self.box = Mock()
         app.message.__globals__["messagebox"] = self.box
         root = tk.Tk()
@@ -135,9 +136,32 @@ class RequestTests(unittest.TestCase):
             a.close_ota()
             mid=self.start()
             a.close_ota()
+            a.close_main()
+            a.start_ota()
+            self.assertEqual(a.ota_mid,mid)
+            self.assertIn(str(mid),a.pending)
+            self.reply(mid,"otaVerifyAck",r={"fail":["verify"]})
             self.assertFalse(a.pending)
-            self.reply(mid,"otaVerifyAck",r={"success":"all"})
             self.assertIsNone(a.ota_mid)
+            a.close_ota()
+
+    def test_profile(self):
+        a=self.a
+        p=a.ota_profile["profiles"][0]
+        for key,value in [("size","0"),("size","-1"),("url","http://"),("url","abc"),
+                          ("crc","4294967296"),("crc","ZZ"),("version","")]:
+            self.assertFalse(a.validate_ota(dict(p,**{key:value}),a.root))
+        for crc in ("0x12345678","6E6BDAA7","4294967295"):
+            self.assertTrue(a.validate_ota(dict(p,crc=crc),a.root))
+        a.store_profile(p,Mock())
+        a.save_ota_file.assert_not_called()
+        a.open_ota()
+        t=a.ota_profiles_tree
+        t.selection_set(t.get_children()[0])
+        a.select_ota_profile()
+        self.box.askokcancel.return_value=False
+        a.start_ota()
+        a.mqtt.publish.assert_not_called()
 
     def test_ota(self):
         a=self.a
