@@ -1,0 +1,66 @@
+import runpy
+import socket
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+m=runpy.run_path(str(Path(__file__).resolve().parents[1]/"special_mqttx.pyw"))
+packet=m["packet"]
+conn=packet(32,b"\0\0")
+sub=packet(144,b"\0\1\1\1")
+
+class Transport(unittest.TestCase):
+    def setUp(self):
+        self.app=Mock(devices=[dict(sn="A")])
+        self.client=m["MQTT"](self.app)
+        self.sock=Mock()
+
+    def test_fragment(self):
+        reader=m["PacketReader"]()
+        data=b"x"*400
+        frame=packet(48,data)
+        self.sock.recv.side_effect=[frame[:2],socket.timeout(),frame[2:20],frame[20:]+packet(208)]
+        self.assertIsNone(reader.read(self.sock))
+        with self.assertRaises(socket.timeout):reader.read(self.sock)
+        self.assertIsNone(reader.read(self.sock))
+        self.assertEqual(reader.read(self.sock),(48,data))
+        self.assertEqual(reader.read(self.sock),(208,b""))
+
+    def test_session(self):
+        now=[0]
+        payload=packet(50,b'\0\4/d/A\0\5{"t":"real"}')
+        def read(size):
+            now[0]+=1
+            if now[0]==1:return conn
+            if now[0]==2:return sub+payload
+            if now[0]==33:return packet(208)
+            raise socket.timeout()
+        self.sock.recv.side_effect=read
+        with patch("time.monotonic",side_effect=lambda:now[0]):
+            with self.assertRaisesRegex(ConnectionError,"心跳应答超时"):
+                self.client.session(self.sock,0)
+        frames=[x.args[0] for x in self.sock.sendall.call_args_list]
+        self.assertEqual(frames.count(packet(192)),2)
+        self.assertIn(packet(64,b"\0\5"),frames)
+        self.app.root.after.assert_any_call(0,self.app.message,"/d/A",{"t":"real"},'{"t":"real"}')
+        self.assertEqual(self.app.root.after.call_count,2)
+
+    def test_reject(self):
+        self.sock.recv.side_effect=[conn,packet(144,b"\0\1\1\x80")]
+        with self.assertRaisesRegex(ConnectionError,"订阅失败"):
+            self.client.session(self.sock,0)
+        self.app.root.after.assert_not_called()
+        with self.assertRaises(RuntimeError):self.client.publish("A","s2",{})
+
+    def test_reconnect(self):
+        self.sock.recv.side_effect=[conn+sub,b"",conn+sub,b""]
+        self.sock.__enter__=Mock(return_value=self.sock)
+        self.sock.__exit__=Mock(return_value=False)
+        def retry(seconds):
+            self.assertIsNone(self.client.sock)
+            if self.sock.__enter__.call_count==2:self.client.stop=True
+        with patch("socket.create_connection",return_value=self.sock),patch("time.sleep",side_effect=retry):
+            self.client.run()
+        self.assertEqual([x.args[0][0] for x in self.sock.sendall.call_args_list],[16,130,16,130])
+        for call in self.app.root.after.call_args_list:call.args[1]()
+        self.app.query_all_gateways.assert_not_called()

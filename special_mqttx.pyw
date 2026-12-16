@@ -11,76 +11,148 @@ def enc(n):
         x=n%128; n//=128; b+=bytes([x+(128 if n else 0)])
         if not n:return b
 def packet(k,p=b""):return bytes([k])+enc(len(p))+p
-def read_packet(s):
-    h=s.recv(1)
-    if not h:return None,None
-    m=n=1 if False else 1; n=0
-    while True:
-        c=s.recv(1)[0]; n+=(c&127)*m
-        if not c&128:break
-        m*=128
-    d=b""
-    while len(d)<n:
-        x=s.recv(n-len(d))
-        if not x:return None,None
-        d+=x
-    return h[0],d
+class PacketReader:
+    def __init__(self):
+        self.buffer=bytearray()
+
+    def read(self,s):
+        buf=self.buffer
+        received=False
+        while True:
+            length=0
+            for i in range(1,min(len(buf),5)):
+                length |= (buf[i]&127) << (7*(i-1))
+                if not buf[i]&128:
+                    end=i+1+length
+                    if len(buf)>=end:
+                        header,data=buf[0],bytes(buf[i+1:end])
+                        del buf[:end]
+                        return header,data
+                    break
+                if i==4:raise ConnectionError("MQTT 长度编码无效")
+            if received:return None
+            chunk=s.recv(16384)
+            if not chunk:raise ConnectionError("连接关闭")
+            buf.extend(chunk)
+            # 保留半包，定期交还控制权给心跳和握手计时器。
+            received=True
 
 class MQTT:
     def __init__(self, app):
-        self.app=app; self.sock=None; self.stop=False; self.lock=threading.Lock()
-    def start(self): threading.Thread(target=self.run,daemon=True).start()
+        self.app=app
+        self.sock=None
+        self.stop=False
+        self.lock=threading.Lock()
+        self.generation=0
+
+    def start(self):
+        threading.Thread(target=self.run,daemon=True).start()
+
     def run(self):
         while not self.stop:
+            generation=self.generation
             try:
-                s=socket.create_connection((BROKER,PORT),10); s.settimeout(1); self.sock=s
-                cid=("specialMQTTX_"+str(os.getpid())).encode()
-                body=struct.pack("!H4sBBH",4,b"MQTT",4,2,60)+struct.pack("!H",len(cid))+cid
-                s.sendall(packet(0x10,body)); k,d=read_packet(s)
-                if k!=0x20 or d[1]!=0: raise RuntimeError("Broker 拒绝连接")
-                self.subscribe()
-                self.app.event("broker","已连接 broker.emqx.io:1883")
-                self.app.root.after(500,self.app.query_all_gateways)
-                last_ping=time.monotonic()
-                while not self.stop:
-                    # 心跳不能只放在 socket.timeout 分支；有业务消息持续到达时也必须定时发送。
-                    if time.monotonic()-last_ping >= 30:
-                        s.sendall(packet(0xC0)); last_ping=time.monotonic()
-                    try:k,d=read_packet(s)
-                    except socket.timeout:
-                        continue
-                    if k is None:raise ConnectionError("连接关闭")
-                    if k>>4==13: continue  # PINGRESP
-                    if k>>4==3:
-                        qos=(k>>1)&3
-                        n=struct.unpack("!H",d[:2])[0]; pos=2+n; topic=d[2:pos].decode(errors="replace")
-                        if qos==1:
-                            packet_id=d[pos:pos+2]; pos+=2
-                            s.sendall(packet(0x40,packet_id))
-                        elif qos==2:
-                            pos+=2
-                        raw=d[pos:].decode(errors="replace")
-                        try:self.app.root.after(0,self.app.message,topic,json.loads(raw),raw)
-                        except Exception as e:self.app.event(topic,"JSON 解析失败: "+str(e))
-            except Exception as e:
-                self.app.event("broker","连接失败，5 秒后重试: "+str(e))
+                with socket.create_connection((BROKER,PORT),10) as s:
+                    s.settimeout(1)
+                    try:self.session(s,generation)
+                    finally:
+                        with self.lock:self.sock=None
+            except Exception as exc:
+                if generation!=self.generation:
+                    self.app.event("broker","设备名单变更，正在重新订阅")
+                    continue
+                self.app.event("broker","连接失败，5 秒后重试: "+str(exc))
                 time.sleep(5)
-    def subscribe(self):
-        sns=[x["sn"] for x in self.app.devices]
-        topics=[f"/{p}/{sn}" for sn in sns for p in ("d","d2")]
-        if not topics:return
-        body=struct.pack("!H",1)+b"".join(struct.pack("!H",len(t))+t.encode()+b"\x01" for t in topics)
-        self.sock.sendall(packet(0x82,body))
-        self.app.event("broker","已订阅 "+str(len(topics))+" 个 Topic")
+
+    def session(self,s,generation):
+        cid=("specialMQTTX_"+os.urandom(8).hex()).encode()
+        body=struct.pack("!H4sBBH",4,b"MQTT",4,2,60)+struct.pack("!H",len(cid))+cid
+        s.sendall(packet(0x10,body))
+        reader=PacketReader()
+        expected=0x20
+        deadline=time.monotonic()+10
+        ping_due=None
+        next_ping=None
+        while not self.stop:
+            if generation!=self.generation:raise ConnectionError("设备名单已更新")
+            now=time.monotonic()
+            if expected and now>=deadline:raise ConnectionError("连接或订阅确认超时")
+            if ping_due is not None and now>=ping_due:raise ConnectionError("心跳应答超时")
+            if not expected and ping_due is None and now>=next_ping:
+                with self.lock:s.sendall(packet(0xC0))
+                ping_due=now+15
+            try:frame=reader.read(s)
+            except socket.timeout:continue
+            if frame is None:continue
+            k,d=frame
+            if k>>4==3 and expected!=0x20:
+                self.receive(s,k,d)
+                continue
+            if k==0xD0 and not d:
+                if ping_due is not None:
+                    ping_due=None
+                    next_ping=time.monotonic()+30
+                continue
+            if not expected:continue
+            if k!=expected:raise ConnectionError("MQTT 握手应答异常")
+            if expected==0x20:
+                if len(d)!=2 or d[1]!=0:raise ConnectionError("Broker 拒绝连接")
+                topics=[f"/{p}/{x['sn']}".encode() for x in self.app.devices for p in ("d","d2")]
+                if topics:
+                    body=b"\x00\x01"+b"".join(struct.pack("!H",len(t))+t+b"\x01" for t in topics)
+                    s.sendall(packet(0x82,body))
+                    expected=0x90
+                    deadline=time.monotonic()+10
+                    continue
+            else:
+                if d[:2]!=b"\x00\x01" or len(d)!=2+len(topics) or any(v>1 for v in d[2:]):
+                    raise ConnectionError("订阅失败，请检查 Topic 权限")
+                self.app.event("broker",f"已订阅 {len(topics)} 个 Topic")
+            with self.lock:
+                if generation!=self.generation:raise ConnectionError("设备名单已更新")
+                self.sock=s
+            expected=None
+            next_ping=time.monotonic()+30
+            self.app.event("broker",f"已连接 {BROKER}:{PORT}")
+            if topics:self.app.root.after(500,lambda:self.app.query_all_gateways() if self.sock is s else None)
+
+    def receive(self,s,k,d):
+        qos=(k>>1)&3
+        n=int.from_bytes(d[:2],"big")
+        pos=2+n
+        if not n or qos>1 or len(d)<pos+2*qos:raise ConnectionError("MQTT 发布报文异常")
+        topic=d[2:pos].decode()
+        if qos:
+            with self.lock:s.sendall(packet(0x40,d[pos:pos+2]))
+            pos+=2
+        raw=d[pos:].decode(errors="replace")
+        try:obj=json.loads(raw)
+        except (ValueError,RecursionError) as exc:
+            self.app.event(topic,"JSON 解析失败: "+str(exc))
+            return
+        self.app.root.after(0,self.app.message,topic,obj,raw)
+
     def reconnect_subscribe(self):
-        try:
-            if self.sock:self.sock.shutdown(socket.SHUT_RDWR)
-        except:pass
+        with self.lock:
+            self.generation+=1
+            if self.sock:
+                try:self.sock.shutdown(socket.SHUT_RDWR)
+                except OSError:pass
+                self.sock=None
+
     def publish(self,sn,prefix,obj):
-        if not self.sock:raise RuntimeError("MQTT 尚未连接")
-        t=f"/{prefix}/{sn}"; raw=json.dumps(obj,ensure_ascii=False,separators=(",",":")).encode()
-        self.sock.sendall(packet(0x30,struct.pack("!H",len(t))+t.encode()+raw))
-        self.app.event(t,raw.decode("utf-8",errors="replace"))
+        t=f"/{prefix}/{sn}"
+        topic=t.encode()
+        raw=json.dumps(obj,ensure_ascii=False,separators=(",",":")).encode()
+        with self.lock:
+            if not self.sock:raise RuntimeError("MQTT 尚未连接")
+            try:self.sock.sendall(packet(0x30,struct.pack("!H",len(topic))+topic+raw))
+            except OSError:
+                try:self.sock.shutdown(socket.SHUT_RDWR)
+                except OSError:pass
+                self.sock=None
+                raise
+        self.app.event(t,raw.decode())
 
 class App:
     def __init__(self,root):
@@ -173,7 +245,9 @@ class App:
     def check_online(self):
         now=time.time()
         for d in self.devices:
-            interval=float(d.get("upload_interval_min") or 5)
+            try:interval=float(d.get("upload_interval_min") or 5)
+            except (TypeError,ValueError):interval=5
+            if not 1<=interval<=60:interval=5
             timeout=max(90,interval*120+30)
             if d.get("online") and d.get("last_seen") and now-d["last_seen"]>timeout:
                 d["online"]=False
@@ -292,7 +366,7 @@ class App:
         self.log.insert("end",time.strftime("%H:%M:%S")+"  "+a+"  "+b+"\n");self.log_has_entries=True;self.log.see("end")
         if a=="broker":
             if "已连接" in b:self.status.configure(text="● 已连接 MQTT 服务器",fg="#4fe0a2")
-            elif "连接失败" in b:self.status.configure(text="● 正在连接 MQTT 服务器",fg="#ffc857")
+            elif "连接失败" in b or "正在重新订阅" in b:self.status.configure(text="● 正在连接 MQTT 服务器",fg="#ffc857")
     def clear_log(self):
         self.log.delete("1.0","end");self.log_has_entries=False
     def device_table(self, d):
