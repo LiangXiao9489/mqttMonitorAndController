@@ -80,6 +80,39 @@ class RequestTests(unittest.TestCase):
         self.assertNotIn("─",a.log.get("1.0","end"))
         self.assertEqual(len(a.log_lines),1)
 
+    def test_offline_device_first(self):
+        a=self.a
+        self.reply("123456789","callack",ip={"v":"old"},fw={"v":"old"},point_table_id={"v":"6"})
+        a.devices[0]["last_seen"]=1
+        a.check_online()
+        self.assertFalse(a.tree.exists("d:0:1"))
+        a.message("/d/0",{"t":"real","d":{"1":{"temp":{"v":"400"}}}},"test")
+        for key in ("ip","fw","sys_need_reboot","sys_last_error"):
+            self.assertEqual(a.fields[key]["text"],"—")
+        self.reply("123456789","callack",point_table_id={"v":"6"},ip={"v":"new"})
+        self.assertEqual(a.fields["ip"]["text"],"new")
+        self.assertEqual(a.devices[0]["attached"]["1"]["points"]["temp"]["v"],"400")
+
+    def test_gateway_isolation(self):
+        a=self.a
+        for i in range(30):
+            sn=str(i)
+            self.reply("123456789","callack",sn=sn,point_table_id={"v":"88"},ip={"v":"ip"+sn})
+            a.message("/d/"+sn,{"t":"real","d":{"1":{"test":{"v":sn}}}},"test")
+        for i in range(30):
+            sn=str(i)
+            self.assertEqual(a.tree.get_children("g:"+sn),("d:"+sn+":1",))
+            a.tree.selection_set("d:"+sn+":1")
+            a.select()
+            label,_,_,entry,_=a.point_widgets["test"]
+            self.assertEqual(label["text"],sn)
+            self.assertIsNone(entry)
+            a.write_point(sn,"test","123")
+            a.tree.selection_set("g:"+sn)
+            a.select()
+            self.assertEqual(a.fields["ip"]["text"],"ip"+sn)
+        a.mqtt.publish.assert_not_called()
+
     def test_reads(self):
         a=self.a
         with patch("time.time",return_value=123456):

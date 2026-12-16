@@ -317,6 +317,9 @@ class App:
             timeout=max(90,interval*120+30)
             if d.get("online") and d.get("last_seen") and now-d["last_seen"]>timeout:
                 d["online"]=False
+                for tag in self.fields:
+                    d.pop(tag,None)
+                d.pop("attached",None)
                 self.gateway_messages.pop(d["sn"], None)
                 self.refresh_live_view(d["sn"])
         self.root.after(5000,self.check_online)
@@ -564,7 +567,7 @@ class App:
             for tag,widget in self.fields.items():
                 value=str(d.get(tag,"—"))
                 color="#e7f0fb"
-                if not d.get("online"):
+                if not d.get("online") or tag not in d:
                     value,color="—","#89a0b8"
                 elif tag=="sys_need_reboot":
                     reboot=value.lower() in ("1","true")
@@ -1017,7 +1020,7 @@ class App:
                     self.end_request(mid)
         if not d.get("online"):
             # 新一轮上线必须等本次网关参数确认点表，允许设备数据先到。
-            for key in ("point_table_id", "meter_index", "up_slave_addr", "attached"):
+            for key in (*self.fields, "attached"):
                 d.pop(key, None)
         d["online"]=True;d["last_seen"]=time.time();d["last"]="刚刚"; data=obj.get("d",{})
         if topic.startswith("/d/"):
