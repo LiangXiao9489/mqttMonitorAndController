@@ -391,6 +391,7 @@ class App:
             ("U2 上行串口",[("波特率","u2_baudrate"),("数据位","u2_databits"),("校验位","u2_parity"),("停止位","u2_stopbits")]),
             ("协议转换 / 站点配置",[("当前点表","point_table_id"),("网关对上位机地址","up_slave_addr"),("同类设备序号","meter_index")]),
             ("上报策略",[("上报间隔（分钟）","upload_interval_min"),("变化检测（秒）","change_check_sec"),("定时上报","report_real_enable"),("变化上报","report_change_enable"),("写穿透","write_through_en")])]
+        self.config_groups=groups[2:]
         grid.columnconfigure(0,weight=1,uniform="cards")
         for i,(group,items) in enumerate(groups):
             grid.rowconfigure(i,weight=0,uniform="rows")
@@ -817,30 +818,46 @@ class App:
             self.config_window.lift();return
         self.config_target=target
         d,sn=target
-        win=tk.Toplevel(self.root);self.config_window=win;win.title("网关配置 · "+d.get("name","设备"));win.geometry("760x650");win.configure(bg="#07111f");win.transient(self.root)
+        win=tk.Toplevel(self.root);self.config_window=win;win.title("网关配置 · "+d.get("name","设备"));win.geometry("660x560");win.configure(bg="#07111f");win.transient(self.root)
         win.protocol("WM_DELETE_WINDOW",lambda:(setattr(self,"config_entries",None),win.destroy()))
-        tk.Label(win,text="网关配置参数",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",16,"bold")).pack(anchor="w",padx=18,pady=(16,2))
-        tk.Label(win,text=d["sn"]+"  ·  修改后点击写入网关参数",fg="#89a0b8",bg="#07111f").pack(anchor="w",padx=18,pady=(0,10))
-        area=tk.Frame(win,bg="#07111f");area.pack(fill="both",expand=True,padx=12)
+        tk.Label(win,text="网关配置参数",fg="#e7f0fb",bg="#07111f",font=("Microsoft YaHei UI",16,"bold")).pack(anchor="w",padx=13,pady=(10,1))
+        tk.Label(win,text=d["sn"]+"  ·  仅写入已修改的参数",fg="#99b3ce",bg="#07111f").pack(anchor="w",padx=13,pady=(0,6))
+        area=tk.Frame(win,bg="#07111f");area.pack(fill="both",expand=True,padx=9)
         self.config_entries={}
         self.config_original={}
         self.config_labels={}
-        groups=[("上报策略",[("upload_interval_min","上报间隔"),("change_check_sec","变化检测"),("report_real_enable","定时上报"),("report_change_enable","变化上报"),("write_through_en","写穿透")]),("协议转换 / 站点配置",[("point_table_id","点表编号"),("up_slave_addr","网关对上位机地址"),("meter_index","同类设备序号")]),("U1 下行参数",[("u1_baudrate","波特率"),("u1_databits","数据位"),("u1_stopbits","停止位"),("u1_parity","校验")]),("U2 上行参数",[("u2_baudrate","波特率"),("u2_databits","数据位"),("u2_stopbits","停止位"),("u2_parity","校验")])]
-        for gi,(group,items) in enumerate(groups):
-            section=tk.LabelFrame(area,text=group,fg="#54d6ff",bg="#0d1b2d",bd=1,highlightbackground="#1d3853",highlightthickness=1,padx=5,pady=5);section.grid(row=gi//2,column=gi%2,sticky="nsew",padx=6,pady=6)
-            area.grid_columnconfigure(gi%2,weight=1);area.grid_rowconfigure(gi//2,weight=1)
-            for i,(tag,label) in enumerate(items):
+        for i,(group,items) in enumerate(self.config_groups):
+            area.columnconfigure(i%2,weight=1,uniform="cards")
+            area.rowconfigure(i//2,weight=1,uniform="rows")
+            card=tk.Frame(area,bg="#0d1b2d",highlightbackground="#203c55",highlightthickness=1)
+            card.grid(row=i//2,column=i%2,sticky="nsew",padx=4,pady=4)
+            card.columnconfigure(1,weight=1)
+            tk.Label(card,text=group,font=("Microsoft YaHei UI",11,"bold"),anchor="w",
+                     bg="#11283e",fg="#62daff",padx=10,pady=4).grid(row=0,column=0,columnspan=2,sticky="ew")
+            for row,(label,tag) in enumerate(items,1):
+                if tag=="point_table_id":label="点表编号"
                 self.config_original[tag]=self.config_comparison(tag,d.get(tag,""))
                 self.config_labels[tag]=label
-                box=tk.Frame(section,bg="#0d1b2d");box.grid(row=i//2,column=i%2,sticky="ew",padx=7,pady=7);section.grid_columnconfigure(i%2,weight=1)
-                tk.Label(box,text=label,fg="#89a0b8",bg="#0d1b2d").pack(anchor="w")
+                card.rowconfigure(row,weight=1)
+                tk.Label(card,text=label,font=("Microsoft YaHei UI",9),fg="#99b3ce",bg="#0d1b2d").grid(
+                    row=row,column=0,sticky="w",padx=(10,4),pady=2)
+                box=tk.Frame(card,bg="#0d1b2d")
+                box.grid(row=row,column=1,sticky="e",padx=(0,10),pady=2)
                 if tag=="point_table_id":
-                    self.config_entries[tag]=self.table_picker(box,self.config_original[tag])
-                    continue
-                ent=tk.Entry(box,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=14);ent.pack(fill="x",pady=4);ent.insert(0,str(d.get(tag,"")));self.config_entries[tag]=ent
-        buttons=tk.Frame(win,bg="#07111f");buttons.pack(fill="x",padx=18,pady=14)
-        tk.Button(buttons,text="写入网关参数",command=self.write_gateway,bg="#266fbd",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
-        tk.Button(buttons,text="取消",command=lambda:(setattr(self,"config_entries",None),win.destroy()),bg="#38536b",fg="white",relief="flat",padx=12,pady=7).pack(side="left")
+                    ent=self.table_picker(box,self.config_original[tag])
+                    ent.configure(font=("Microsoft YaHei UI",9),justify="right",width=23)
+                    ent.pack_configure(pady=0)
+                else:
+                    ent=tk.Entry(box,bg="#071625",fg="#e7f0fb",insertbackground="white",
+                                 relief="flat",width=14,justify="right",font=("Microsoft YaHei UI",10),
+                                 highlightthickness=1,highlightbackground="#203c55",highlightcolor="#62daff")
+                    ent.pack(fill="x",ipady=1)
+                    ent.insert(0,str(d.get(tag,"")))
+                self.config_entries[tag]=ent
+        buttons=tk.Frame(win,bg="#07111f");buttons.pack(fill="x",padx=13,pady=9)
+        tk.Button(buttons,text="写入网关参数",command=self.write_gateway,bg="#266fbd",fg="white",font=("Microsoft YaHei UI",9),relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
+        tk.Button(buttons,text="取消",command=lambda:(setattr(self,"config_entries",None),win.destroy()),bg="#38536b",fg="white",font=("Microsoft YaHei UI",9),relief="flat",padx=12,pady=7).pack(side="left")
+        win.after_idle(lambda:win.minsize(win.winfo_reqwidth(),win.winfo_reqheight()))
     def gateway_action(self,action):
         target=self.current_target()
         if not target:return
