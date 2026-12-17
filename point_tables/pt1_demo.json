@@ -1,7 +1,7 @@
 {
   "table_id": 1,
   "name": "EHV 循环泵",
-  "version": "EHV_circulating_pump_1.0.0",
+  "version": "EHV_circulating_pump_2.0.0",
   "points": [
     {
       "tag": "run_state_fb",
@@ -22,6 +22,16 @@
       "tag": "onoff_cmd",
       "rw": "rw",
       "label": "启停长指令（1=启动/0=停止）"
+    },
+    {
+      "tag": "freq_fb",
+      "rw": "r",
+      "label": "运行频率 0.01Hz"
+    },
+    {
+      "tag": "freq_sp",
+      "rw": "rw",
+      "label": "给定频率 0.01Hz"
     }
   ]
 }

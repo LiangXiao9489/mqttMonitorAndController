@@ -1,7 +1,10 @@
 import json, os, queue, re, socket, struct, threading, time, tkinter as tk
 import tempfile
 from collections import deque
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, unquote, quote
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+import zlib
 from tkinter import ttk, messagebox
 
 BROKER="broker.emqx.io"; PORT=1883
@@ -175,6 +178,163 @@ class MQTT:
                 raise
         self.app.event(t,raw.decode())
 
+def download_firmware(url,cancel,progress):
+    parts=urlsplit(url)
+    if (parts.scheme not in ("http","https") or not parts.hostname or parts.port==0
+            or re.search(r"[\s\x00-\x1f\\]",url)):
+        raise ValueError("请输入完整的 HTTP 或 HTTPS 固件地址。")
+    request=Request(url,headers={"Accept-Encoding":"identity"})
+    with urlopen(request,timeout=15) as response:
+        if response.status!=200 or urlsplit(response.geturl()).scheme not in ("http","https"):
+            raise ValueError("未收到完整的 HTTP 文件响应。")
+        headers=response.headers
+        mime=headers.get_content_type()
+        if mime in ("text/html","application/xml","text/xml","application/json") or headers.get("Content-Encoding","identity").lower()!="identity":
+            raise ValueError("返回了网页、错误信息或压缩内容，请检查固件直链。")
+        total=int(headers["Content-Length"]) if "Content-Length" in headers else None
+        path=unquote(parts.path.split("/")[-1])
+        name=headers.get_filename() or path or unquote(urlsplit(response.geturl()).path.split("/")[-1])
+        name=re.split(r"[/\\]",name)[-1].strip()
+        version=re.sub(r"(?i)\.bin$","",name).strip()
+        size=crc=0
+        prefix=b""
+        progress(0,total)
+        last=0
+        while not cancel.is_set():
+            block=response.read1(65536)
+            if not block:break
+            if len(prefix)<512:
+                prefix+=block[:512-len(prefix)]
+            size+=len(block)
+            crc=zlib.crc32(block,crc)
+            if time.monotonic()-last>=0.1:
+                progress(size,total)
+                last=time.monotonic()
+        if cancel.is_set():return None
+        if not size or (total is not None and total!=size):
+            raise ValueError("文件为空或下载不完整，请检查链接后重试。")
+        if prefix.lstrip(b"\xef\xbb\xbf \r\n\t").lower().startswith((b"<html",b"<!doctype",b"<?xml",b"<error",b'{"')):
+            raise ValueError("下载内容疑似错误页面，请检查链接或签名有效期。")
+        checksum=f"{crc:08X}"
+        if checksum.isdigit():checksum="0x"+checksum
+        return dict(version=version,url=url,size=str(size),crc=checksum)
+
+
+class FirmwareImport(tk.Toplevel):
+    def __init__(self,app):
+        super().__init__(app.firmware_manager)
+        self.app=app
+        self.title("从 URL 导入固件")
+        self.transient(app.firmware_manager)
+        self.configure(bg="#07111f",padx=20,pady=16)
+        self.columnconfigure(0,weight=1,minsize=540)
+        self.cancelled=threading.Event()
+        self.result=None
+        self.busy=False
+        self.protocol("WM_DELETE_WINDOW",self.destroy)
+        self.bind("<Escape>",lambda e:self.destroy())
+        tk.Label(self,text="固件 URL",bg="#07111f",fg="#62daff",font=("Microsoft YaHei UI",11,"bold")).grid(row=0,column=0,sticky="w")
+        self.url=tk.StringVar()
+        self.entry=tk.Entry(self,textvariable=self.url,bg="#10243a",fg="white",insertbackground="white",
+                            disabledbackground="#10243a",disabledforeground="#99b3ce",relief="flat")
+        self.entry.grid(row=1,column=0,sticky="ew",pady=8,ipady=6)
+        self.url.trace_add("write",self.reset)
+        self.parse=tk.Button(self,text="解析固件",command=self.start,bg="#266fbd",fg="white",relief="flat",padx=14,pady=6)
+        self.parse.grid(row=2,column=0,sticky="w")
+        self.bar=ttk.Progressbar(self)
+        self.bar.grid(row=3,column=0,sticky="ew",pady=(14,4))
+        self.status=tk.Label(self,text="输入固件下载地址后点击解析固件",fg="#99b3ce",bg="#07111f")
+        self.status.grid(row=4,column=0,sticky="w")
+        self.details=tk.Frame(self,bg="#0d1b2d",padx=10,pady=8)
+        self.details.columnconfigure(1,weight=1)
+        self.fields={}
+        for i,(key,label) in enumerate((("version","固件名称 / 版本号"),("size","文件大小（字节）"),("crc","CRC32"))):
+            tk.Label(self.details,text=label,bg="#0d1b2d",fg="#99b3ce").grid(row=i,column=0,sticky="w",padx=6)
+            var=self.fields[key]=tk.StringVar()
+            tk.Entry(self.details,textvariable=var,state="normal" if i==0 else "readonly",
+                     bg="#071625",readonlybackground="#071625",fg="white",insertbackground="white",
+                     relief="flat").grid(row=i,column=1,sticky="ew",padx=6,pady=5,ipady=4)
+        buttons=tk.Frame(self,bg="#07111f")
+        buttons.grid(row=6,column=0,sticky="ew",pady=(14,0))
+        self.save=tk.Button(buttons,text="保存固件",state="disabled",command=self.commit,bg="#266fbd",fg="white",relief="flat",padx=14,pady=7)
+        self.save.pack(side="left")
+        tk.Button(buttons,text="取消",command=self.destroy,bg="#38536b",fg="white",relief="flat",padx=14,pady=7).pack(side="left",padx=8)
+        self.grab_set()
+        self.entry.focus_set()
+
+    def reset(self,*args):
+        self.result=None
+        self.details.grid_remove()
+        self.save.configure(state="disabled")
+        self.bar.stop()
+        self.bar.configure(mode="determinate",value=0,maximum=100)
+        self.status.configure(text="请解析当前链接",fg="#99b3ce")
+
+    def start(self):
+        if self.busy:return
+        self.reset()
+        self.busy=True
+        url=quote(self.url.get().strip(),safe=":/?#[]@!$&'()*+,;=%")
+        self.entry.configure(state="disabled")
+        self.parse.configure(state="disabled")
+        self.status.configure(text="正在连接固件服务器…",fg="#ffc857")
+        self.bar.configure(mode="indeterminate")
+        self.bar.start(12)
+        threading.Thread(target=self.worker,args=(url,),daemon=True).start()
+
+    def worker(self,url):
+        def progress(size,total):
+            self.app.post(0,self.progress,size,total)
+        try:
+            data=download_firmware(url,self.cancelled,progress)
+        except HTTPError as exc:
+            exc.close()
+            error=f"服务器返回 HTTP {exc.code}，请检查链接及访问权限。"
+        except (URLError,TimeoutError,OSError) as exc:
+            error=f"下载失败，请检查网络或链接。\n{getattr(exc,'reason',exc)}"
+        except Exception as exc:
+            error=str(exc)
+        else:
+            self.app.post(0,self.finish,data,None)
+            return
+        self.app.post(0,self.finish,None,error)
+
+    def progress(self,size,total):
+        if self.cancelled.is_set():return
+        if total:
+            self.bar.stop()
+            self.bar.configure(mode="determinate",maximum=total,value=size)
+        suffix=f" / {total:,} 字节（{size/total:.0%}）" if total else " 字节"
+        self.status.configure(text=f"正在下载并计算 CRC32 · {size:,}"+suffix)
+
+    def finish(self,data,error):
+        if self.cancelled.is_set():return
+        self.busy=False
+        self.bar.stop()
+        self.entry.configure(state="normal")
+        self.parse.configure(state="normal")
+        if error or not data:
+            self.reset()
+            self.status.configure(text="解析失败，请检查链接后重试",fg="#ff6b7a")
+            return messagebox.showerror("固件解析失败",error or "未获取固件",parent=self)
+        self.result=data
+        for key,var in self.fields.items():var.set(data[key])
+        self.details.grid(row=5,column=0,sticky="ew",pady=(10,0))
+        self.bar.configure(mode="determinate",maximum=100,value=100)
+        self.status.configure(text="✓ 解析成功，确认固件名称后即可保存",fg="#4fe0a2")
+        self.save.configure(state="normal")
+
+    def commit(self):
+        if self.busy or not self.result:return
+        values=dict(self.result,version=self.fields["version"].get().strip())
+        self.app.store_profile(values,self)
+
+    def destroy(self):
+        self.cancelled.set()
+        self.bar.stop()
+        super().destroy()
+
+
 class App:
     def __init__(self,root):
         self.root=root; root.title("MQTTX Control Room"); root.geometry("1600x1100"); root.minsize(980,650)
@@ -318,7 +478,7 @@ class App:
             timeout=max(90,interval*120+30)
             if d.get("online") and d.get("last_seen") and now-d["last_seen"]>timeout:
                 d["online"]=False
-                for tag in self.fields:
+                for tag in self.gateway_keys:
                     d.pop(tag,None)
                 d.pop("attached",None)
                 self.gateway_messages.pop(d["sn"], None)
@@ -392,6 +552,10 @@ class App:
             ("协议转换 / 站点配置",[("当前点表","point_table_id"),("网关对上位机地址","up_slave_addr"),("同类设备序号","meter_index")]),
             ("上报策略",[("上报间隔（分钟）","upload_interval_min"),("变化检测（秒）","change_check_sec"),("定时上报","report_real_enable"),("变化上报","report_change_enable"),("写穿透","write_through_en")])]
         self.config_groups=groups[2:]
+        self.ehv_groups=self.config_groups[:2]+[
+            (groups[4][0],groups[4][1]+[("本地采样（毫秒）","local_sample_ms")]),
+            (groups[5][0],groups[5][1][:-1]+[("MQTT 写使能","mqtt_do_en")])]
+        self.ehv_rows={}
         grid.columnconfigure(0,weight=1,uniform="cards")
         for i,(group,items) in enumerate(groups):
             grid.rowconfigure(i,weight=0,uniform="rows")
@@ -400,6 +564,7 @@ class App:
             card.columnconfigure(1,weight=1)
             tk.Label(card,text=group,font=("Microsoft YaHei UI",11,"bold"),anchor="w",
                      bg="#11283e",fg="#62daff",padx=13,pady=6).grid(row=0,column=0,columnspan=2,sticky="ew")
+            if i>=4:items=items+[self.ehv_groups[i-2][1][-1]]
             for row,(label,key) in enumerate(items,1):
                 card.rowconfigure(row,weight=1)
                 tk.Label(card,text=label,font=("Microsoft YaHei UI",9),fg="#99b3ce",bg="#0d1b2d").grid(
@@ -409,6 +574,9 @@ class App:
                 value.grid(row=row,column=1,sticky="ew",padx=(0,13),pady=4)
                 value.bind("<Configure>",lambda e:e.widget.configure(wraplength=max(1,e.width-4)))
                 self.fields[key]=value
+                if key in ("local_sample_ms","mqtt_do_en","write_through_en"):
+                    self.ehv_rows[key]=(card,row,card.grid_slaves(row=row))
+        self.gateway_keys=tuple(self.fields)
         self.gateway_editor=tk.Frame(right,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1)
         self.gateway_entries={}
         editor_groups=[
@@ -603,6 +771,14 @@ class App:
                 self.info.pack(fill="both",expand=True)
                 self.gateway_editor.pack_forget();self.gateway_actions.pack_forget();self.control_bar.pack_forget()
                 self.points_title.pack_forget();self.points_area.pack_forget();self.control_bar.pack_forget()
+            ehv=self.is_ehv(d)
+            for key,(card,row,widgets) in self.ehv_rows.items():
+                visible=ehv if key!="write_through_en" else not ehv
+                if bool(widgets[0].winfo_manager())!=visible:
+                    card.rowconfigure(row,weight=int(visible))
+                    for w in widgets:
+                        if visible:w.grid()
+                        else:w.grid_remove()
             for tag,widget in self.fields.items():
                 value=str(d.get(tag,"—"))
                 color="#e7f0fb"
@@ -669,6 +845,10 @@ class App:
             val=tk.Label(card,fg="#e7f0fb",bg="#10243a",font=("Segoe UI",13,"bold"),width=16,anchor="w")
             quality=tk.Label(card,fg="#54d6ff",bg="#10243a",width=8,anchor="w")
             stamp=tk.Label(card,fg="#89a0b8",bg="#10243a",width=18,anchor="w")
+            if table_id==1:
+                val.configure(width=8)
+                stamp.configure(width=12)
+                quality.configure(width=5)
             for widget in (val,quality,stamp):widget.pack(side="left")
             ent=None
             writable=rw in ("rw","w")
@@ -702,6 +882,13 @@ class App:
                    for key, rw, _ in self.point_tables.get(number, ())):
             return messagebox.showwarning("无法写入", "当前网关离线或点表未授权写入该点位。")
         value=self.normalize_value(value)
+        if number==1:
+            if self.normalize_value(gateway.get("mqtt_do_en",""))=="0":
+                return messagebox.showwarning("无法写入","当前循环泵已关闭 MQTT 写使能。")
+            if tag=="onoff_cmd" and value not in ("0","1"):
+                return messagebox.showwarning("参数错误","启停指令仅允许 0 或 1。")
+            if tag=="freq_sp" and (not re.fullmatch("[0-9]{1,5}",value) or int(value)>65535):
+                return messagebox.showwarning("参数错误","请输入 0～65535 的寄存器整数，单位为 0.01 Hz。")
         try:self.send_request(sn,"s","set",{tag:value},"device_write",tag)
         except Exception as e:messagebox.showerror("写入失败",str(e))
     def current_target(self):
@@ -755,16 +942,20 @@ class App:
         picker.pack(fill="x",pady=4)
         return picker
 
+    @staticmethod
+    def is_ehv(d):
+        return str(d.get("point_table_id"))=="1" or d.get("model")=="SW1004V-10" or "mqtt_do_en" in d
+
     def config_value(self,tag,raw):
         text=str(raw).strip()
-        if tag in ("report_real_enable","report_change_enable","write_through_en"):
+        if tag in ("report_real_enable","report_change_enable","write_through_en","mqtt_do_en"):
             value=self.normalize_value(text)
             if value not in ("0","1"):raise ValueError("请输入 0、1、true 或 false")
             return value
         if tag.endswith("_parity"):
             if text.upper() not in ("N","E","O"):raise ValueError("校验位应为 N、E 或 O")
             return text.upper()
-        ranges={"upload_interval_min":(1,60),"change_check_sec":(1,60),
+        ranges={"upload_interval_min":(1,60),"change_check_sec":(1,60),"local_sample_ms":(100,10000),
                 "point_table_id":(2,99),"up_slave_addr":(1,247),"meter_index":(1,32),
                 "baudrate":(1200,115200),"databits":(5,8),"stopbits":(1,2)}
         low,high=ranges[re.sub(r"^u[12]_","",tag)]
@@ -826,7 +1017,8 @@ class App:
         self.config_entries={}
         self.config_original={}
         self.config_labels={}
-        for i,(group,items) in enumerate(self.config_groups):
+        ehv=self.is_ehv(d)
+        for i,(group,items) in enumerate(self.ehv_groups if ehv else self.config_groups):
             area.columnconfigure(i%2,weight=1,uniform="cards")
             area.rowconfigure(i//2,weight=1,uniform="rows")
             card=tk.Frame(area,bg="#0d1b2d",highlightbackground="#203c55",highlightthickness=1)
@@ -844,6 +1036,7 @@ class App:
                 box=tk.Frame(card,bg="#0d1b2d")
                 box.grid(row=row,column=1,sticky="e",padx=(0,10),pady=2)
                 if tag=="point_table_id":
+                    if ehv:self.config_original[tag]="1"
                     ent=self.table_picker(box,self.config_original[tag])
                     ent.configure(font=("Microsoft YaHei UI",9),justify="right",width=23)
                     ent.pack_configure(pady=0)
@@ -890,6 +1083,7 @@ class App:
         tree.pack(fill="both",expand=True,padx=20,pady=4);self.refresh_ota_profiles()
         buttons=tk.Frame(win,bg="#07111f");buttons.pack(fill="x",padx=20,pady=14)
         tk.Button(buttons,text="添加固件信息",command=self.add_ota_profile,bg="#266fbd",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
+        tk.Button(buttons,text="从 URL 导入",command=lambda:FirmwareImport(self),bg="#167765",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
         tk.Button(buttons,text="修改固件信息",command=self.edit_ota_profile,bg="#527b9c",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
         tk.Button(buttons,text="删除固件信息",command=self.delete_ota_profile,bg="#803b4b",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
         tk.Button(buttons,text="选择固件信息",command=self.select_ota_profile,bg="#8a4fb3",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
@@ -1109,7 +1303,7 @@ class App:
                     self.end_request(mid)
         if not d.get("online"):
             # 新一轮上线必须等本次网关参数确认点表，允许设备数据先到。
-            for key in (*self.fields, "attached"):
+            for key in (*self.gateway_keys, "attached"):
                 d.pop(key, None)
         d["online"]=True;d["last_seen"]=time.time();d["last"]="刚刚"; data=obj.get("d",{})
         if topic.startswith("/d/"):
@@ -1141,7 +1335,7 @@ class App:
                     self.set_gateway_status(sn,"网关参数已更新 · "+time.strftime("%H:%M:%S"),"#4fe0a2")
             old_table=str(d.get("point_table_id", ""))
             for tag,item in body.items():
-                if tag in self.fields and isinstance(item,dict) and "v" in item:
+                if tag in self.gateway_keys and isinstance(item,dict) and "v" in item:
                     d[tag]=item["v"]
             new_table=str(d.get("point_table_id", ""))
             if old_table and new_table and old_table!=new_table:

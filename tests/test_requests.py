@@ -8,6 +8,58 @@ from unittest.mock import Mock, patch
 
 
 class RequestTests(unittest.TestCase):
+    def test_import_url(self):
+        import io, time
+        from email.message import Message
+        a = self.a
+        a.open_ota()
+        g = a.message.__globals__
+        win = g["FirmwareImport"](a)
+        win.url.set("https://example.invalid/温度_v2.bin?sig=a%2Fb")
+
+        def parse(body, length):
+            response = io.BytesIO(body)
+            response.status = 200
+            response.geturl = Mock(return_value=win.url.get())
+            response.headers = Message()
+            if length is not None:
+                response.headers["Content-Length"] = str(length)
+            g["urlopen"] = Mock(return_value=response)
+            win.parse.invoke()
+            self.assertTrue(win.busy)
+            self.assertFalse(win.details.winfo_manager())
+            for button in (win.parse, win.save, win.entry):
+                self.assertEqual(button["state"], "disabled")
+            end = time.monotonic()+3
+            while win.busy and time.monotonic()<end:
+                if not a.ui_queue.empty():
+                    delay, callback, args = a.ui_queue.get_nowait()
+                    if delay:
+                        a.root.after(delay, callback, *args)
+                    else:
+                        callback(*args)
+                time.sleep(.01)
+            self.assertFalse(win.busy)
+
+        parse(b"abc", 9)
+        self.box.showerror.assert_called_once()
+        self.assertEqual(win.save["state"], "disabled")
+        parse(b"123456789", None)
+        self.assertEqual(win.fields["version"].get(), "温度_v2")
+        self.assertEqual(win.details.winfo_manager(), "grid")
+        win.url.set("https://example.invalid/v3.bin?sig=a%2Fb")
+        self.assertFalse(win.details.winfo_manager())
+        win.save.invoke()
+        a.save_ota_file.assert_not_called()
+        parse(b"123456789", 9)
+        win.save.invoke()
+        saved = a.save_ota_file.call_args.args[0]["profiles"][-1]
+        self.assertEqual(saved, dict(version="v3",size="9",crc="CBF43926",url="https://example.invalid/v3.bin?sig=a%2Fb"))
+        cancelled = g["FirmwareImport"](a)
+        cancelled.destroy()
+        cancelled.finish(saved, None)
+        self.assertIsNone(cancelled.result)
+
     def setUp(self):
         script = Path(__file__).resolve().parents[1] / os.getenv("TEST_SCRIPT", "special_mqttx.pyw")
         m = runpy.run_path(str(script))
@@ -22,6 +74,7 @@ class RequestTests(unittest.TestCase):
         root = tk.Tk()
         root.withdraw()
         self.addCleanup(root.destroy)
+        self.addCleanup(root.update_idletasks)
         self.a = app(root)
         self.a.mqtt = Mock()
         self.a.selected_sn = "0"
@@ -137,6 +190,45 @@ class RequestTests(unittest.TestCase):
         mid=list(a.pending)[-1]
         self.reply(mid,"callack",channel="d",freq_fb={"v":"123"})
         self.assertEqual(a.devices[0]["attached"]["1"]["points"]["freq_fb"]["v"],"123")
+
+    def test_ehv_pump(self):
+        a=self.a
+        self.reply("123456789","callack",point_table_id={"v":"1"},meter_index={"v":"3"},
+                   local_sample_ms={"v":"500"},mqtt_do_en={"v":"true"},u1_stopbits={"v":"2"})
+        self.assertEqual(a.fields["local_sample_ms"]["text"],"500")
+        self.assertFalse(a.fields["write_through_en"].winfo_manager())
+        a.open_gateway_config()
+        self.assertNotIn("write_through_en",a.config_entries)
+        self.assertEqual(a.config_entries["u1_stopbits"].get(),"2")
+        for key,value in (("mqtt_do_en","false"),("local_sample_ms","1000")):
+            e=a.config_entries[key]
+            e.delete(0,"end")
+            e.insert(0,value)
+        a.write_gateway()
+        packet=a.mqtt.publish.call_args.args[2]["d"]["0"]
+        self.assertEqual(packet,dict(mid=packet["mid"],mqtt_do_en="0",local_sample_ms="1000"))
+        for data in (dict(run_state_fb="1",fault_alarm="0",onoff_src_stat="1",onoff_cmd="0"),
+                     dict(freq_fb="4980",freq_sp="5000")):
+            a.message("/d/0",{"t":"change","d":{"1":{k:{"v":v} for k,v in data.items()}}},"")
+        self.assertEqual(a.tree.get_children("g:0"),("d:0:1",))
+        a.tree.selection_set("d:0:1")
+        a.select()
+        self.assertEqual(len(a.point_widgets),6)
+        self.assertEqual(a.point_widgets["freq_sp"][0]["text"],"5000")
+        self.assertEqual(a.point_widgets["run_state_fb"][0]["text"],"1")
+        self.assertEqual({k for k,w in a.point_widgets.items() if w[3]},{"freq_sp","onoff_cmd"})
+        for tag,value in (("onoff_cmd","1"),("freq_sp","4100")):
+            a.write_point("0",tag,value)
+            sn,topic,body=a.mqtt.publish.call_args.args
+            self.assertEqual((sn,topic,body["d"]["1"][tag]),("0","s",value))
+        a.message("/d2/0",{"t":"change","d":{"0":{"mqtt_do_en":{"v":"false"}}}},"")
+        a.mqtt.publish.reset_mock()
+        a.write_point("0","freq_sp","4500")
+        a.mqtt.publish.assert_not_called()
+        a.tree.selection_set("g:1")
+        a.select()
+        self.assertFalse(a.fields["local_sample_ms"].winfo_manager())
+        self.assertTrue(a.fields["write_through_en"].winfo_manager())
 
     def test_table_picker(self):
         a=self.a
