@@ -138,6 +138,24 @@ class RequestTests(unittest.TestCase):
         self.reply(mid,"callack",channel="d",freq_fb={"v":"123"})
         self.assertEqual(a.devices[0]["attached"]["1"]["points"]["freq_fb"]["v"],"123")
 
+    def test_table_picker(self):
+        a=self.a
+        self.reply("123456789","callack",point_table_id={"v":"6"})
+        a.open_gateway_config()
+        combo=a.config_entries["point_table_id"]
+        self.assertEqual(combo.get(),"（6）温度传感器")
+        a.write_gateway()
+        a.mqtt.publish.assert_not_called()
+        combo.current(list(combo["values"]).index("（5）德力西电表"))
+        a.write_gateway()
+        body=a.mqtt.publish.call_args.args[2]["d"]["0"]
+        self.assertEqual(body,dict(point_table_id="5",mid=body["mid"]))
+        self.reply("123456789","callack",point_table_id={"v":"9999"})
+        self.assertEqual(a.fields["point_table_id"]["text"],"（9999）未配置")
+        self.reply("123456789","callack",point_table_id={"v":"1"})
+        a.open_gateway_config()
+        self.assertTrue(a.config_entries["point_table_id"].instate(["disabled"]))
+
     def test_partial_config(self):
         a=self.a
         d=a.devices[0]

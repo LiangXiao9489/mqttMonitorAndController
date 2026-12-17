@@ -51,11 +51,17 @@ def export(source, number, old):
     meta = fields(table["meta"])
     if "up_dev_id" in meta and getattr(meta["up_dev_id"],"n",None)!=1:
         raise ValueError("仅支持 MQTT up_dev_id = 1")
-    version = string(meta["protocol_version"])
+    version = string(meta["protocol_version"]) if "protocol_version" in meta else old.get("version","legacy")
     labels = {p["tag"]:p["label"] for p in old.get("points",[])}
     same = old.get("name") if number!=1 or "run_state_fb" in labels else None
-    name = string(meta["name"]) if "name" in meta else same or (
-        "EHV 循环泵" if source.stem=="pt1_ehv_pump" else source.stem)
+    if "protocol_name" in meta:
+        name = string(meta["protocol_name"])
+    elif "name" in meta:
+        name = string(meta["name"])
+    elif "protocol_version" in meta and re.fullmatch(r"[一-龥]+",version):
+        name,version = version,old.get("version","legacy")
+    else:
+        name = same or ("EHV 循环泵" if source.stem=="pt1_ehv_pump" else source.stem)
     points = []
     seen = {}
     derived = {}

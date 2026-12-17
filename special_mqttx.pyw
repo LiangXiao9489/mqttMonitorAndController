@@ -6,6 +6,7 @@ from tkinter import ttk, messagebox
 
 BROKER="broker.emqx.io"; PORT=1883
 LOG_LIMIT=1000
+RAW_PANEL_WIDTH=390
 
 def save_json(path,data):
     temp=None
@@ -343,7 +344,7 @@ class App:
         tk.Button(manage,text="修改",command=self.edit_device,bg="#38536b",fg="white",relief="flat",padx=10,pady=6).pack(side="left",expand=True,fill="x",padx=(0,4))
         tk.Button(manage,text="删除",command=self.delete_device,bg="#713648",fg="white",relief="flat",padx=10,pady=6).pack(side="left",expand=True,fill="x",padx=(4,0))
         self.split=ttk.PanedWindow(body,orient="horizontal");self.split.pack(side="left",fill="both",expand=True)
-        right=tk.Frame(self.split,bg="#07111f");raw_panel=tk.Frame(self.split,bg="#06101b",width=260)
+        right=tk.Frame(self.split,bg="#07111f");raw_panel=tk.Frame(self.split,bg="#06101b",width=RAW_PANEL_WIDTH)
         self.split.add(right,weight=4);self.split.add(raw_panel,weight=1)
         self.split.bind("<Configure>",self.resize_raw_panel)
         self.root.after(200,self.resize_raw_panel)
@@ -357,23 +358,56 @@ class App:
         tk.Button(self.gateway_toolbar,text="恢复出厂设置",command=lambda:self.gateway_action("factoryReset"),bg="#803b4b",fg="white",relief="flat",padx=10,pady=7).pack(side="left")
         tk.Button(self.gateway_toolbar,text="OTA升级",command=self.open_ota,bg="#8a4fb3",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(8,0))
         self.config_button.pack(side="right",padx=(8,18))
-        self.info=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1)
+        self.info=tk.Frame(right,bg="#07111f")
+        self.info_canvas=tk.Canvas(self.info,bg="#07111f",highlightthickness=0)
+        scroller=ttk.Scrollbar(self.info,orient="vertical",command=self.info_canvas.yview)
+        self.info_canvas.configure(yscrollcommand=scroller.set)
+        self.info_canvas.pack(side="left",fill="both",expand=True)
+        grid=tk.Frame(self.info_canvas,bg="#07111f")
+        window=self.info_canvas.create_window(0,0,anchor="nw",window=grid)
+        def resize_info(event):
+            width=self.info_canvas.winfo_width()
+            height=self.info_canvas.winfo_height()
+            if width<2:return
+            columns=2 if width>=600 else 1
+            if getattr(self,"info_columns",None)!=columns:
+                self.info_columns=columns
+                for row in range(6):grid.rowconfigure(row,uniform="rows" if row<6//columns else "")
+                grid.columnconfigure(1,weight=columns-1,uniform="cards" if columns==2 else "")
+                for i,card in enumerate(grid.winfo_children()):
+                    card.grid(row=i//columns,column=i%columns)
+            self.info_canvas.itemconfigure(window,width=width)
+            self.info_canvas.configure(scrollregion=self.info_canvas.bbox("all"))
+            if grid.winfo_reqheight()>height:
+                if not scroller.winfo_manager():scroller.pack(side="right",fill="y",before=self.info_canvas)
+            elif scroller.winfo_manager():scroller.pack_forget()
+        grid.bind("<Configure>",resize_info)
+        self.info_canvas.bind("<Configure>",resize_info)
         self.fields={}
-        current_groups=[
-            ("基本信息",[("ICCID","iccid"),("固件","fw"),("IP","ip"),("CSQ","csq"),("IMEI","imei"),("运行秒数","uptime_s")]),
-            ("U1 下行参数",[("波特率","u1_baudrate"),("数据位","u1_databits"),("停止位","u1_stopbits"),("校验","u1_parity")]),
-            ("U2 上行参数",[("波特率","u2_baudrate"),("数据位","u2_databits"),("停止位","u2_stopbits"),("校验","u2_parity")]),
-            ("协议转换 / 站点配置",[("当前点表编号","point_table_id"),("网关对上位机地址","up_slave_addr"),("同类设备序号","meter_index")]),
-            ("上报策略",[("当前上报间隔","upload_interval_min"),("当前变化检测","change_check_sec"),("当前定时上报","report_real_enable"),("当前变化上报","report_change_enable"),("当前写穿透","write_through_en")]),
-            ("运行状态",[("需要重启","sys_need_reboot"),("最近一次错误","sys_last_error")])]
-        self.info.grid_columnconfigure(0,weight=1);self.info.grid_columnconfigure(1,weight=1)
-        for gi,(group,items) in enumerate(current_groups):
-            section=tk.LabelFrame(self.info,text=group,fg="#54d6ff",bg="#0d1b2d",bd=1,highlightbackground="#1d3853",highlightthickness=1,padx=4,pady=4)
-            section.grid(row=gi//2,column=gi%2,sticky="nsew",padx=6,pady=6)
-            for i,(label,key) in enumerate(items):
-                box=tk.Frame(section,bg="#0d1b2d");box.grid(row=i//2,column=i%2,sticky="ew",padx=8,pady=8);section.grid_columnconfigure(i%2,weight=1)
-                tk.Label(box,text=label,fg="#89a0b8",bg="#0d1b2d").pack(anchor="w")
-                v=tk.Label(box,text="—",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",12,"bold"));v.pack(anchor="w");self.fields[key]=v
+        groups=[
+            ("基本信息",[("型号","model"),("固件版本","fw"),("IP 地址","ip"),("IMEI","imei"),("ICCID","iccid")]),
+            ("运行状态",[("信号质量 CSQ","csq"),("运行时间（秒）","uptime_s"),("需要重启","sys_need_reboot"),("最近一次错误","sys_last_error")]),
+            ("U1 下行串口",[("波特率","u1_baudrate"),("数据位","u1_databits"),("校验位","u1_parity"),("停止位","u1_stopbits")]),
+            ("U2 上行串口",[("波特率","u2_baudrate"),("数据位","u2_databits"),("校验位","u2_parity"),("停止位","u2_stopbits")]),
+            ("协议转换 / 站点配置",[("当前点表","point_table_id"),("网关对上位机地址","up_slave_addr"),("同类设备序号","meter_index")]),
+            ("上报策略",[("上报间隔（分钟）","upload_interval_min"),("变化检测（秒）","change_check_sec"),("定时上报","report_real_enable"),("变化上报","report_change_enable"),("写穿透","write_through_en")])]
+        grid.columnconfigure(0,weight=1,uniform="cards")
+        for i,(group,items) in enumerate(groups):
+            grid.rowconfigure(i,weight=0,uniform="rows")
+            card=tk.Frame(grid,bg="#0d1b2d",highlightbackground="#203c55",highlightthickness=1)
+            card.grid(row=i//2,column=i%2,sticky="nsew",padx=5,pady=5)
+            card.columnconfigure(1,weight=1)
+            tk.Label(card,text=group,font=("Microsoft YaHei UI",11,"bold"),anchor="w",
+                     bg="#11283e",fg="#62daff",padx=13,pady=6).grid(row=0,column=0,columnspan=2,sticky="ew")
+            for row,(label,key) in enumerate(items,1):
+                card.rowconfigure(row,weight=1)
+                tk.Label(card,text=label,font=("Microsoft YaHei UI",9),fg="#99b3ce",bg="#0d1b2d").grid(
+                    row=row,column=0,sticky="w",padx=(13,6),pady=4)
+                value=tk.Label(card,text="—",width=1,anchor="e",justify="right",fg="#e7f0fb",
+                               bg="#0d1b2d",font=("Microsoft YaHei UI",10,"bold"))
+                value.grid(row=row,column=1,sticky="ew",padx=(0,13),pady=4)
+                value.bind("<Configure>",lambda e:e.widget.configure(wraplength=max(1,e.width-4)))
+                self.fields[key]=value
         self.gateway_editor=tk.Frame(right,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1)
         self.gateway_entries={}
         editor_groups=[
@@ -408,7 +442,11 @@ class App:
         self.points_frame=tk.Frame(self.points_canvas,bg="#07111f");self.points_window=self.points_canvas.create_window((0,0),window=self.points_frame,anchor="nw")
         self.points_frame.bind("<Configure>",lambda e:self.points_canvas.configure(scrollregion=self.points_canvas.bbox("all")))
         self.points_canvas.bind("<Configure>",lambda e:self.points_canvas.itemconfigure(self.points_window,width=e.width))
-        self.points_canvas.bind_all("<MouseWheel>",lambda e:self.points_canvas.yview_scroll(int(-e.delta/120),"units"))
+        def scroll_details(event):
+            canvas=self.info_canvas if self.info.winfo_manager() else self.points_canvas
+            if str(event.widget).startswith(str(canvas)) and canvas.yview()!=(0.0,1.0):
+                canvas.yview_scroll(int(-event.delta/120),"units")
+        self.points_canvas.bind_all("<MouseWheel>",scroll_details)
         self.points_title.pack_forget();self.points_area.pack_forget()
         self.control_bar=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);self.control_bar.pack(fill="x",pady=16)
         self.query_button=tk.Button(self.control_bar,text="查询网关参数",command=self.call,bg="#266fbd",fg="white",relief="flat",padx=12,pady=8);self.query_button.pack(side="left",padx=14,pady=14)
@@ -428,7 +466,7 @@ class App:
     def set_raw_sash(self):
         try:
             width=self.split.winfo_width()
-            self.split.sashpos(0,max(300,width-260))
+            self.split.sashpos(0,max(300,width-RAW_PANEL_WIDTH))
         except tk.TclError:
             pass
     def post(self,delay,callback,*args):
@@ -561,7 +599,7 @@ class App:
                 self.config_button.pack(side="right",padx=(8,18))
                 self.info.pack_forget();self.gateway_toolbar.pack_forget()
                 self.gateway_toolbar.pack(fill="x",pady=(0,8))
-                self.info.pack(fill="x")
+                self.info.pack(fill="both",expand=True)
                 self.gateway_editor.pack_forget();self.gateway_actions.pack_forget();self.control_bar.pack_forget()
                 self.points_title.pack_forget();self.points_area.pack_forget();self.control_bar.pack_forget()
             for tag,widget in self.fields.items():
@@ -574,9 +612,10 @@ class App:
                     value,color=("需要重启","#ff6b7a") if reboot else ("不需要","#4fe0a2")
                 elif tag=="sys_last_error":
                     error=str(d.get(tag,"") or "")
-                    value,color=("最近一次错误："+error,"#ff6b7a") if error else ("无错误","#4fe0a2")
-                elif tag=="point_table_id" and value=="9999":
-                    color="#ff6b7a"
+                    value,color=(error,"#ff6b7a") if error else ("无错误","#4fe0a2")
+                elif tag=="point_table_id" and value.isascii() and value.isdigit() and len(value)<=5:
+                    if value=="9999":color="#ff6b7a"
+                    value=self.table_caption(int(value))
                 self.update_label(widget,value,color)
         else:
             dev=d.get("attached",{}).get(self.selected_dev,{})
@@ -687,6 +726,34 @@ class App:
         return messagebox.askokcancel("操作目标与当前选择不一致",prompt,parent=parent,
                                       default="cancel",icon="warning") and self.valid_target(target)
 
+    def table_caption(self,number):
+        name="未配置" if number==9999 else self.table_metadata.get(number,{}).get("name","未安装")
+        return f"（{number}）{name}"
+
+    def table_picker(self,parent,current):
+        fixed=current=="1"
+        numbers=[1] if fixed else sorted(n for n in self.point_tables if 2<=n<=99)+[9999]
+        self.table_choices={self.table_caption(n):str(n) for n in numbers}
+        bg,fg="#071625","#e7f0fb"
+        style="PointTable.TCombobox"
+        self.style.configure(style,fieldbackground=bg,background=bg,foreground=fg,
+                             arrowcolor=fg,bordercolor="#1d3853",lightcolor=bg,darkcolor=bg)
+        self.style.map(style,fieldbackground=[("",bg)],background=[("",bg)],
+                       foreground=[("disabled","#89a0b8"),("",fg)],
+                       selectbackground=[("",bg)],selectforeground=[("",fg)])
+        for option,color in (("background",bg),("foreground",fg),
+                             ("selectBackground","#266fbd"),("selectForeground","white")):
+            self.root.option_add("*tablepicker*Listbox."+option,color)
+        picker=ttk.Combobox(parent,name="tablepicker",style=style,values=list(self.table_choices),width=24,
+                            state="disabled" if fixed else "readonly")
+        caption=next((k for k,v in self.table_choices.items() if v==current),None)
+        if caption is None:
+            caption=f"（{current}）未安装" if current else "尚未读取"
+            self.table_choices[caption]=current
+        picker.set(caption)
+        picker.pack(fill="x",pady=4)
+        return picker
+
     def config_value(self,tag,raw):
         text=str(raw).strip()
         if tag in ("report_real_enable","report_change_enable","write_through_en"):
@@ -718,8 +785,10 @@ class App:
         values={}
         for tag,entry in entries.items():
             original=self.config_original[tag]
-            if self.config_comparison(tag,entry.get())==original:continue
-            try:value=self.config_value(tag,entry.get())
+            raw=entry.get()
+            if tag=="point_table_id":raw=self.table_choices[raw]
+            if self.config_comparison(tag,raw)==original:continue
+            try:value=self.config_value(tag,raw)
             except ValueError as exc:
                 entry.focus_set()
                 return messagebox.showwarning("参数错误",f"{self.config_labels[tag]}（{tag}）{exc}",parent=self.config_window)
@@ -765,6 +834,9 @@ class App:
                 self.config_labels[tag]=label
                 box=tk.Frame(section,bg="#0d1b2d");box.grid(row=i//2,column=i%2,sticky="ew",padx=7,pady=7);section.grid_columnconfigure(i%2,weight=1)
                 tk.Label(box,text=label,fg="#89a0b8",bg="#0d1b2d").pack(anchor="w")
+                if tag=="point_table_id":
+                    self.config_entries[tag]=self.table_picker(box,self.config_original[tag])
+                    continue
                 ent=tk.Entry(box,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=14);ent.pack(fill="x",pady=4);ent.insert(0,str(d.get(tag,"")));self.config_entries[tag]=ent
         buttons=tk.Frame(win,bg="#07111f");buttons.pack(fill="x",padx=18,pady=14)
         tk.Button(buttons,text="写入网关参数",command=self.write_gateway,bg="#266fbd",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
