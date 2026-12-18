@@ -17,6 +17,14 @@ class Storage(unittest.TestCase):
         app.save.__globals__.update(CFG=str(self.cfg),OTA_CFG=str(self.ota),messagebox=Mock())
         self.a=app.__new__(app)
 
+    def test_project_storage(self):
+        self.cfg.write_text('[{"name":"old","sn":"A"}]',encoding="utf8")
+        devices=self.a.load()
+        self.assertEqual(devices[0]["project"],"未分组")
+        devices[0].update(project="西安",name="dev22",last_seen=123456)
+        self.assertTrue(self.a.save(devices))
+        self.assertEqual(self.a.load(),devices)
+
     def test_replace(self):
         a=self.a
         a.devices=[dict(name="测试",sn="A",online=True,ip="old")]

@@ -85,6 +85,46 @@ class RequestTests(unittest.TestCase):
         body = {sn if channel=="d2" else "1": dict(values, mid=mid)}
         self.a.message(f"/{channel}/{sn}", dict(t=ack,d=body), "test")
 
+    def test_project_tree(self):
+        a=self.a
+        a.devices[0]["project"]="西安"
+        a.refresh()
+        self.assertEqual(a.tree.parent("g:0"),"p:西安")
+        self.assertFalse(a.tree.item("p:西安","open"))
+        a.tree.selection_set("p:西安")
+        a.select()
+        self.assertIsNone(a.selected_gateway_index())
+        self.assertIsNone(a.current_target())
+        self.reply("123456789","callack",point_table_id={"v":"6"})
+        self.assertFalse(a.tree.item("p:西安","open"))
+        self.assertEqual(a.tree.parent("d:0:1"),"g:0")
+        a.devices[0]["project"]="大连"
+        a.refresh()
+        self.assertFalse(a.tree.exists("p:西安"))
+        self.assertEqual(a.tree.parent("g:0"),"p:大连")
+        self.assertEqual(a.tree.parent("d:0:1"),"g:0")
+
+    def test_rename_project(self):
+        a=self.a
+        for d in a.devices[:2]:d["project"]="西安"
+        a.refresh()
+        a.tree.item("p:西安",open=True)
+        a.tree.selection_set("p:西安")
+        a.select()
+        for invalid in ("","未分组"):
+            self.assertFalse(a.rename_project("p:西安",invalid,a.root))
+        a.save.return_value=False
+        self.assertFalse(a.rename_project("p:西安","新项目",a.root))
+        self.assertEqual(a.devices[0]["project"],"西安")
+        a.save.return_value=True
+        self.assertTrue(a.rename_project("p:西安","新项目",a.root))
+        self.assertEqual(a.tree.selection(),("p:新项目",))
+        self.assertTrue(a.tree.item("p:新项目","open"))
+        self.assertEqual(a.tree.get_children("p:新项目"),("g:0","g:1"))
+        self.assertFalse(a.tree.exists("p:西安"))
+        self.assertEqual(a.tree.parent("g:2"),"p:未分组")
+        self.assertEqual(a.devices[1]["project"],"新项目")
+
     def test_live_view(self):
         a=self.a
         self.reply("123456789","callack",point_table_id={"v":"2"})

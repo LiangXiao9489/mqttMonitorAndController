@@ -220,9 +220,22 @@ def download_firmware(url,cancel,progress):
         return dict(version=version,url=url,size=str(size),crc=checksum)
 
 
+def center_dialog(root, window, width=None, height=None):
+    if width is None:
+        window.update_idletasks()
+        width,height=window.winfo_reqwidth(),window.winfo_reqheight()
+        size=""
+    else:
+        size=f"{width}x{height}"
+    x=root.winfo_x()+(root.winfo_width()-width)//2
+    y=root.winfo_y()+(root.winfo_height()-height)//2
+    window.geometry(f"{size}+{x}+{y}")
+
+
 class FirmwareImport(tk.Toplevel):
     def __init__(self,app):
         super().__init__(app.firmware_manager)
+        self.withdraw()
         self.app=app
         self.title("从 URL 导入固件")
         self.transient(app.firmware_manager)
@@ -259,6 +272,8 @@ class FirmwareImport(tk.Toplevel):
         self.save=tk.Button(buttons,text="保存固件",state="disabled",command=self.commit,bg="#266fbd",fg="white",relief="flat",padx=14,pady=7)
         self.save.pack(side="left")
         tk.Button(buttons,text="取消",command=self.destroy,bg="#38536b",fg="white",relief="flat",padx=14,pady=7).pack(side="left",padx=8)
+        center_dialog(app.root,self)
+        self.deiconify()
         self.grab_set()
         self.entry.focus_set()
 
@@ -338,7 +353,7 @@ class FirmwareImport(tk.Toplevel):
 class App:
     def __init__(self,root):
         self.root=root; root.title("MQTTX Control Room"); root.geometry("1641x1100"); root.minsize(980,650)
-        self.seen_timer=None; self.devices=self.load(); self.ota_profile=self.load_ota_profile(); self.selected=0; self.selected_dev=None; self.suppress_auto_read=False; self.vars={}; self.point_tables=self.load_point_tables()
+        self.seen_timer=None; self.devices=self.load(); self.ota_profile=self.load_ota_profile(); self.selected=0; self.selected_dev=None; self.vars={}; self.point_tables=self.load_point_tables()
         self.style=ttk.Style(); self.style.theme_use("clam"); self.style.configure("Treeview",rowheight=34,background="#102238",foreground="#e9f2fb",fieldbackground="#102238"); self.style.configure("TButton",padding=8)
         self.ui_queue=queue.Queue()
         self.point_widgets={}
@@ -358,7 +373,7 @@ class App:
                 raise ValueError("网关名单格式错误或缺少 SN")
             devices=[]
             for d in data:
-                item=dict(name=d.get("name") or "新设备",sn=d["sn"],online=False)
+                item=dict(name=d.get("name") or "新网关",sn=d["sn"],online=False,project=d.get("project") or "未分组")
                 seen=d.get("last_seen")
                 if type(seen) in (float,int) and 0 < seen < 32503680000:
                     item["last_seen"]=seen
@@ -370,7 +385,7 @@ class App:
             messagebox.showerror("读取网关名单失败",f"{CFG}\n{exc}\n请修复名单后重新启动，原文件未被覆盖。")
             raise SystemExit(1)
     def save(self,devices):
-        records=[{k:d[k] for k in ("name","sn","last_seen") if k in d} for d in devices]
+        records=[{k:d[k] for k in ("name","sn","project","last_seen") if k in d} for d in devices]
         try:save_json(CFG,records)
         except (OSError,ValueError) as exc:
             messagebox.showerror("网关名单保存失败",f"{CFG}\n{exc}\n本次修改未生效。")
@@ -505,9 +520,22 @@ class App:
         body=tk.Frame(self.root,bg="#07111f");body.pack(fill="both",expand=True,padx=24,pady=(0,24))
         panel_style=dict(bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1)
         left=tk.Frame(body,**panel_style);left.pack(side="left",fill="y",padx=(0,16))
-        tk.Label(left,text="设备列表",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",14,"bold")).pack(anchor="w",padx=16,pady=14)
-        self.tree=ttk.Treeview(left,columns=("name","sn","state","last_seen"),show="headings",height=18);self.tree.heading("name",text="名称");self.tree.heading("sn",text="SN");self.tree.heading("state",text="状态");self.tree.heading("last_seen",text="最后在线时间");self.tree.column("name",width=185);self.tree.column("sn",width=158);self.tree.column("state",width=54);self.tree.column("last_seen",width=134,anchor="center");self.tree.tag_configure("online",foreground="#4fe0a2");self.tree.tag_configure("offline",foreground="#e7f0fb");self.tree.pack(padx=10);self.tree.bind("<<TreeviewSelect>>",self.select);self.tree.bind("<ButtonRelease-1>",self.force_tree_click)
-        tk.Button(left,text="＋ 添加设备",command=self.add,bg="#266fbd",fg="white",relief="flat",padx=16,pady=8).pack(fill="x",padx=16,pady=16)
+        tk.Label(left,text="网关列表",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",14,"bold")).pack(anchor="w",padx=16,pady=14)
+        self.style.configure("Gateway.Treeview",indent=13)
+        self.tree=ttk.Treeview(left,columns=("sn","state","last_seen"),show="tree headings",
+                               selectmode="browse",style="Gateway.Treeview",height=18)
+        for col,label,width in (("#0","名称",185),("sn","SN",158),("state","状态",54),("last_seen","最后在线时间",134)):
+            self.tree.heading(col,text=label)
+            self.tree.column(col,width=width,anchor="center" if col=="last_seen" else "w")
+        self.tree.tag_configure("project",foreground="#62daff",background="#162f49")
+        self.tree.tag_configure("online",foreground="#4fe0a2")
+        self.tree.tag_configure("offline",foreground="#e7f0fb")
+        self.tree.pack(padx=10)
+        self.tree.bind("<<TreeviewSelect>>",self.select)
+        self.tree.bind("<Button-1>",self.force_tree_click)
+        self.tree.bind("<Button-3>",self.project_menu)
+        self.tree.bind("<Double-Button-1>",lambda e:"break")
+        tk.Button(left,text="＋ 添加网关",command=self.add,bg="#266fbd",fg="white",relief="flat",padx=16,pady=8).pack(fill="x",padx=16,pady=16)
         manage=tk.Frame(left,bg="#0d1b2d");manage.pack(fill="x",padx=16,pady=(0,16))
         tk.Button(manage,text="修改",command=self.edit_device,bg="#38536b",fg="white",relief="flat",padx=10,pady=6).pack(side="left",expand=True,fill="x",padx=(0,4))
         tk.Button(manage,text="删除",command=self.delete_device,bg="#713648",fg="white",relief="flat",padx=10,pady=6).pack(side="left",expand=True,fill="x",padx=(4,0))
@@ -517,16 +545,23 @@ class App:
         self.split.add(right,stretch="always");self.split.add(raw_panel,stretch="never",width=RAW_PANEL_WIDTH)
         self.split.bind("<Configure>",self.resize_raw_panel)
         self.root.after(200,self.resize_raw_panel)
-        self.title=tk.Label(right,text="请选择设备",fg="#e7f0fb",bg=panel_style["bg"],font=("Segoe UI",18,"bold"));self.title.pack(anchor="w")
+        self.title=tk.Label(right,text="请选择项目或网关",fg="#e7f0fb",bg=panel_style["bg"],font=("Segoe UI",18,"bold"));self.title.pack(anchor="w")
         self.meta=tk.Label(right,text="",fg="#89a0b8",bg=panel_style["bg"]);self.meta.pack(anchor="w",pady=(4,16))
         self.gateway_toolbar=tk.Frame(right,bg=panel_style["bg"])
-        self.config_button=tk.Button(self.gateway_toolbar,text="配置参数",command=self.open_gateway_config,bg="#266fbd",fg="white",relief="flat",padx=12,pady=7)
-        tk.Button(self.gateway_toolbar,text="查询网关参数",command=self.call,bg="#266fbd",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(0,8))
-        tk.Button(self.gateway_toolbar,text="刷新设备信息",command=self.refresh_devices,bg="#38536b",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(0,8))
-        tk.Button(self.gateway_toolbar,text="远程重启",command=lambda:self.gateway_action("reboot"),bg="#8b5a24",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(0,8))
-        tk.Button(self.gateway_toolbar,text="恢复出厂设置",command=lambda:self.gateway_action("factoryReset"),bg="#803b4b",fg="white",relief="flat",padx=10,pady=7).pack(side="left")
-        tk.Button(self.gateway_toolbar,text="OTA升级",command=self.open_ota,bg="#8a4fb3",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(8,0))
-        self.config_button.pack(side="right",padx=(8,8))
+        actions=(
+            ("查询网关参数","#266fbd",self.call),
+            ("远程重启","#8b5a24",lambda:self.gateway_action("reboot")),
+            ("恢复出厂设置","#803b4b",lambda:self.gateway_action("factoryReset")),
+            ("OTA升级","#8a4fb3",self.open_ota),
+            ("配置参数","#167765",self.open_gateway_config),
+        )
+        for i,(label,color,command) in enumerate(actions):
+            column=2*i
+            self.gateway_toolbar.columnconfigure(column,weight=1,uniform="actions")
+            if i:self.gateway_toolbar.columnconfigure(column-1,minsize=10)
+            button=tk.Button(self.gateway_toolbar,text=label,command=command,bg=color,
+                             fg="white",font=("Microsoft YaHei UI",10),relief="flat",padx=2,pady=7)
+            button.grid(row=0,column=column,sticky="nsew")
         self.info=tk.Frame(right,bg=panel_style["bg"])
         self.info_canvas=tk.Canvas(self.info,bg=panel_style["bg"],highlightthickness=0)
         scroller=ttk.Scrollbar(self.info,orient="vertical",command=self.info_canvas.yview)
@@ -628,7 +663,6 @@ class App:
         self.points_title.pack_forget();self.points_area.pack_forget()
         self.control_bar=tk.Frame(right,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);self.control_bar.pack(fill="x",pady=16)
         self.query_button=tk.Button(self.control_bar,text="查询网关参数",command=self.call,bg="#266fbd",fg="white",relief="flat",padx=12,pady=8);self.query_button.pack(side="left",padx=14,pady=14)
-        self.refresh_devices_button=tk.Button(self.control_bar,text="刷新设备信息",command=self.refresh_devices,bg="#38536b",fg="white",relief="flat",padx=12,pady=8);self.refresh_devices_button.pack(side="left",padx=(0,14),pady=14)
         self.control_bar.pack_forget()
         raw_header=tk.Frame(raw_panel,bg=panel_style["bg"]);raw_header.pack(fill="x",padx=16,pady=(10,4))
         self.raw_title=tk.Label(raw_header,text="原始消息流",fg="#e7f0fb",bg=panel_style["bg"],font=("Segoe UI",14,"bold"));self.raw_title.pack(side="left")
@@ -712,24 +746,28 @@ class App:
 
     def refresh(self, sn=None):
         if sn is None:
-            active = {"g:" + d["sn"] for d in self.devices}
-            for iid in self.tree.get_children():
-                if iid not in active:
-                    self.tree.delete(iid)
+            active={"g:"+d["sn"] for d in self.devices}
+            for pid in self.tree.get_children():
+                for gid in self.tree.get_children(pid):
+                    if gid not in active:self.tree.delete(gid)
         for d in self.devices:
             if sn is not None and d["sn"] != sn:
                 continue
+            project=d.get("project") or "未分组"
+            pid="p:"+project
+            if not self.tree.exists(pid):
+                self.tree.insert("", "end",iid=pid,text=project,tags=("project",),open=False)
             gid = "g:" + d["sn"]
             child = f"d:{d['sn']}:{MQTT_DEVICE_ID}"
             online = d.get("online")
             seen = time.strftime("%Y-%m-%d %H:%M", time.localtime(d["last_seen"])) if d.get("last_seen") else "—"
-            values = ("网关 · " + d.get("name",""), d["sn"], "在线" if online else "离线", seen)
-            tags = ("online" if online else "offline",)
+            values=(d["sn"],"在线" if online else "离线",seen)
+            tags=("online" if online else "offline",)
             if self.tree.exists(gid):
-                if tuple(self.tree.item(gid,"values"))!=values or tuple(self.tree.item(gid,"tags"))!=tags:
-                    self.tree.item(gid, values=values, tags=tags)
+                if self.tree.parent(gid)!=pid:self.tree.move(gid,pid,"end")
+                self.tree.item(gid,text=d["name"],values=values,tags=tags)
             else:
-                self.tree.insert("", "end", iid=gid, values=values, tags=tags, open=True)
+                self.tree.insert(pid,"end",iid=gid,text=d["name"],values=values,tags=tags,open=False)
             number = self.device_table(d)
             if number is None:
                 if self.tree.exists(child):
@@ -738,12 +776,14 @@ class App:
             name = self.device_name(d, number)
             address = str(d.get("up_slave_addr") or "—")
             count = len(self.point_rows(d, number))
-            values = ("  └ " + name, "上位机对网关地址=" + address, f"{count} 点")
+            values=("上位机对网关地址="+address,f"{count} 点")
             if self.tree.exists(child):
-                if tuple(self.tree.item(child,"values"))!=values:
-                    self.tree.item(child, values=values)
+                self.tree.item(child,text=name,values=values)
             else:
-                self.tree.insert(gid, "end", iid=child, values=values)
+                self.tree.insert(gid,"end",iid=child,text=name,values=values)
+        if sn is None:
+            for pid in self.tree.get_children():
+                if not self.tree.get_children(pid):self.tree.delete(pid)
 
     def set_gateway_status(self, sn, text, color):
         self.gateway_messages[sn] = (text, color)
@@ -753,6 +793,14 @@ class App:
     def select(self,e=None):
         s=self.tree.selection()
         if not s:return
+        if s[0].startswith("p:"):
+            self.selected_sn=self.selected_dev=None
+            self.title.configure(text="项目 · "+s[0][2:])
+            self.meta.configure(text="请选择该项目下的网关")
+            self.gateway_status.configure(text="")
+            for widget in (self.info,self.points_title,self.points_area,self.control_bar,self.gateway_toolbar):
+                widget.pack_forget()
+            return
         ident = s[0].split(":")
         index = self.selected_gateway_index()
         if index is None:
@@ -768,14 +816,13 @@ class App:
             self.selected_dev = None
         if self.selected_dev is None:
             self.title.configure(text="网关 · "+d.get("name","设备"))
-            detail = "网关自身参数"
+            detail = d.get("project","未分组")+" · 网关自身参数"
             if number is not None and number not in self.point_tables:
                 detail += f"  ·  点表 {number} 未安装，使用通用只读模式"
             elif d.get("online") and number is None and str(d.get("point_table_id") or "") not in ("", "9999"):
                 detail += f"  ·  未安装或无效的点表 {d['point_table_id']}"
             self.meta.configure(text=d["sn"]+"  ·  "+detail)
             if not self.info.winfo_manager():
-                self.config_button.pack(side="right",padx=(8,8))
                 self.info.pack_forget();self.gateway_toolbar.pack_forget()
                 self.gateway_toolbar.pack(fill="x",pady=(0,8))
                 self.info.pack(fill="both",expand=True)
@@ -812,22 +859,23 @@ class App:
                 self.info.pack_forget()
                 self.gateway_editor.pack_forget()
                 self.gateway_actions.pack_forget()
-                self.config_button.pack_forget()
                 self.gateway_toolbar.pack_forget()
                 self.query_button.configure(text="读取设备全量",command=self.call_device)
-                self.refresh_devices_button.pack_forget()
                 self.points_title.pack(anchor="w",pady=(16,6));self.points_area.pack(fill="x");self.control_bar.pack(fill="x",pady=16)
             self.render_points(dev.get("points",{}),self.selected_dev,d["sn"])
         if self.selected_dev is None:self.render_points({},None,d["sn"])
     def force_tree_click(self,event):
         iid=self.tree.identify_row(event.y)
         if not iid:return
-        if iid.startswith("g:"):
-            self.suppress_auto_read=True
-            try:self.tree.selection_set(iid);self.select();self.call()
-            finally:self.suppress_auto_read=False
-        else:
-            self.tree.selection_set(iid);self.select()
+        self.tree.focus_set()
+        self.tree.focus(iid)
+        if iid.startswith(("p:","g:")):
+            self.tree.item(iid,open=not self.tree.item(iid,"open"))
+        self.tree.selection_set(iid)
+        self.select()
+        if iid.startswith("g:"):self.call()
+        return "break"
+
     def render_points(self,points,dev_id,sn):
         table_id=self.device_table(self.devices[self.selected]) if dev_id else None
         order=self.point_rows(self.devices[self.selected],table_id)
@@ -850,34 +898,34 @@ class App:
         for tag,rw,label in order:
             unpolled=rw=="w" and tag in self.table_metadata[table_id].get("unpolled",[])
             card=tk.Frame(self.points_frame,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1);card.pack(fill="x",pady=4)
-            tk.Label(card,text=tag if fallback else f"{label}（{tag}）",fg="#e7f0fb",bg="#10243a",font=("Segoe UI",10,"bold"),width=28,anchor="w").pack(side="left",padx=(14,8),pady=12)
-            tk.Label(card,text="值",fg="#89a0b8",bg="#10243a").pack(side="left",padx=(8,3))
-            val=tk.Label(card,fg="#e7f0fb",bg="#10243a",font=("Segoe UI",13,"bold"),width=16,anchor="w")
-            quality=tk.Label(card,fg="#54d6ff",bg="#10243a",width=8,anchor="w")
-            stamp=tk.Label(card,fg="#89a0b8",bg="#10243a",width=18,anchor="w")
-            if table_id==1:
-                val.configure(width=8)
-                stamp.configure(width=12)
-                quality.configure(width=5)
-            for widget in (val,quality,stamp):widget.pack(side="left")
+            card.columnconfigure(0,weight=1)
+            tk.Label(card,text=tag if fallback else f"{label}（{tag}）",fg="#e7f0fb",bg="#10243a",font=("Segoe UI",10,"bold"),anchor="w").grid(row=0,column=0,sticky="ew",padx=(10,4),pady=12)
+            tk.Label(card,text="值",fg="#89a0b8",bg="#10243a").grid(row=0,column=1)
+            val=tk.Label(card,fg="#e7f0fb",bg="#10243a",font=("Segoe UI",12,"bold"),width=11,anchor="w")
+            val.grid(row=0,column=2)
+            quality=tk.Label(card,fg="#54d6ff",bg="#10243a",width=5,anchor="w")
+            quality.grid(row=0,column=3)
             ent=None
             writable=rw in ("rw","w")
             access={"w":"只写","rw":"可写","r":"只读"}[rw]
-            tk.Label(card,text=access,fg="#4fe0a2" if writable else "#89a0b8",bg="#10243a",font=("Segoe UI",9,"bold"),width=8).pack(side="left")
+            badge=tk.Label(card,text=access,fg="#4fe0a2" if writable else "#89a0b8",bg="#10243a",font=("Segoe UI",9,"bold"),width=5)
+            badge.grid(row=0,column=4)
+            card.columnconfigure(5,minsize=96)
+            card.columnconfigure(6,minsize=64)
             if writable:
-                ent=tk.Entry(card,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=14);ent.pack(side="left",padx=6)
+                ent=tk.Entry(card,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=11)
+                ent.grid(row=0,column=5,padx=5)
                 ent.auto_value=""
-                tk.Button(card,text="写入",command=lambda t=tag,e=ent:self.write_point(sn,t,e.get()),bg="#266fbd",fg="white",relief="flat",padx=10).pack(side="left",padx=4)
-            self.point_widgets[tag]=(val,quality,stamp,ent,unpolled)
+                tk.Button(card,text="写入",command=lambda t=tag,e=ent:self.write_point(sn,t,e.get()),bg="#266fbd",fg="white",relief="flat",padx=8).grid(row=0,column=6,padx=(0,8))
+            self.point_widgets[tag]=(val,quality,badge,ent,unpolled)
         self.update_points(points)
 
     def update_points(self,points):
-        for tag,(val,quality,stamp,entry,unpolled) in self.point_widgets.items():
+        for tag,(val,quality,_,entry,unpolled) in self.point_widgets.items():
             item={} if unpolled else points.get(tag,{})
             if not isinstance(item,dict):item={"v":item}
             self.update_label(val,str(item.get("v","—")))
             self.update_label(quality,"q="+str(item.get("q","—")))
-            self.update_label(stamp,"t="+str(item.get("t","—")))
             if entry is None or unpolled:continue
             value=str(item.get("v",""))
             if value!=entry.auto_value and entry.get()==entry.auto_value and entry.focus_get()!=entry:
@@ -1019,7 +1067,7 @@ class App:
             self.config_window.lift();return
         self.config_target=target
         d,sn=target
-        win=tk.Toplevel(self.root);self.config_window=win;win.title("网关配置 · "+d.get("name","设备"));win.geometry("660x560");win.configure(bg="#07111f");win.transient(self.root)
+        win=tk.Toplevel(self.root);self.config_window=win;win.title("网关配置 · "+d.get("name","设备"));center_dialog(self.root,win,660,560);win.configure(bg="#07111f");win.transient(self.root)
         win.protocol("WM_DELETE_WINDOW",lambda:(setattr(self,"config_entries",None),win.destroy()))
         tk.Label(win,text="网关配置参数",fg="#e7f0fb",bg="#07111f",font=("Microsoft YaHei UI",16,"bold")).pack(anchor="w",padx=13,pady=(10,1))
         tk.Label(win,text=d["sn"]+"  ·  仅写入已修改的参数",fg="#99b3ce",bg="#07111f").pack(anchor="w",padx=13,pady=(0,6))
@@ -1083,7 +1131,7 @@ class App:
                 window.lift();return
         self.ota_target=target
         d,sn=target
-        win=tk.Toplevel(self.root);self.firmware_manager=win;win.title("固件版本管理器 · "+d.get("name","设备"));win.geometry("960x590");win.configure(bg="#07111f");win.transient(self.root)
+        win=tk.Toplevel(self.root);self.firmware_manager=win;win.title("固件版本管理器 · "+d.get("name","设备"));center_dialog(self.root,win,960,590);win.configure(bg="#07111f");win.transient(self.root)
         win.protocol("WM_DELETE_WINDOW",win.destroy)
         tk.Label(win,text="固件版本管理器",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",16,"bold")).pack(anchor="w",padx=20,pady=(18,4))
         tk.Label(win,text=f"网关 SN：{sn}  ·  选择已保存的固件版本，或添加新的固件信息",fg="#89a0b8",bg="#07111f").pack(anchor="w",padx=20,pady=(0,12))
@@ -1103,7 +1151,7 @@ class App:
         for item in self.ota_profiles_tree.get_children():self.ota_profiles_tree.delete(item)
         for p in self.ota_profile.get("profiles",[]):self.ota_profiles_tree.insert("","end",values=(p.get("version",""),p.get("size",""),p.get("crc",""),p.get("url","")))
     def add_ota_profile(self):
-        win=tk.Toplevel(self.firmware_manager);win.title("添加固件信息");win.geometry("560x300");win.configure(bg="#07111f");entries={};win.grab_set()
+        win=tk.Toplevel(self.firmware_manager);win.title("添加固件信息");center_dialog(self.root,win,560,300);win.configure(bg="#07111f");entries={};win.grab_set()
         form=tk.Frame(win,bg="#0d1b2d");form.pack(fill="x",padx=18,pady=18)
         for i,(key,label) in enumerate((("version","版本号"),("url","固件 URL"),("size","文件大小（字节）"),("crc","CRC32"))):
             tk.Label(form,text=label,fg="#89a0b8",bg="#0d1b2d").grid(row=i,column=0,sticky="w",padx=12,pady=7);ent=tk.Entry(form,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=45);ent.grid(row=i,column=1,padx=12,pady=7);entries[key]=ent
@@ -1127,7 +1175,7 @@ class App:
         if not s:return messagebox.showinfo("提示","请先选择一个固件版本。",parent=self.firmware_manager)
         index=self.ota_profiles_tree.index(s[0])
         profile=self.ota_profile["profiles"][index]
-        win=tk.Toplevel(self.firmware_manager);win.title("修改固件信息");win.geometry("560x300");win.configure(bg="#07111f");entries={};win.grab_set()
+        win=tk.Toplevel(self.firmware_manager);win.title("修改固件信息");center_dialog(self.root,win,560,300);win.configure(bg="#07111f");entries={};win.grab_set()
         form=tk.Frame(win,bg="#0d1b2d");form.pack(fill="x",padx=18,pady=18)
         for i,(key,label) in enumerate((("version","版本号"),("url","固件 URL"),("size","文件大小（字节）"),("crc","CRC32"))):
             tk.Label(form,text=label,fg="#89a0b8",bg="#0d1b2d").grid(row=i,column=0,sticky="w",padx=12,pady=7);ent=tk.Entry(form,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=45);ent.grid(row=i,column=1,padx=12,pady=7);ent.insert(0,str(profile.get(key,"")));entries[key]=ent
@@ -1155,7 +1203,7 @@ class App:
     def open_ota_form(self,profile):
         d,sn=self.ota_target
         self.ota_finished=False
-        win=tk.Toplevel(self.root);self.ota_window=win;win.title("OTA升级 · "+d.get("name","设备"));win.geometry("680x375");win.configure(bg="#07111f");win.transient(self.root)
+        win=tk.Toplevel(self.root);self.ota_window=win;win.title("OTA升级 · "+d.get("name","设备"));center_dialog(self.root,win,680,375);win.configure(bg="#07111f");win.transient(self.root)
         win.protocol("WM_DELETE_WINDOW",self.close_ota)
         tk.Label(win,text="OTA参数确认",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",16,"bold")).pack(anchor="w",padx=20,pady=(18,4))
         tk.Label(win,text="网关 SN："+d["sn"],fg="#89a0b8",bg="#07111f").pack(anchor="w",padx=20,pady=(0,12))
@@ -1382,58 +1430,183 @@ class App:
                     self.ota_finish(False,"网关已删除或更换 SN，无法继续确认升级结果")
                 self.end_request(mid)
 
-    def add(self):
-        w=tk.Toplevel(self.root);w.title("添加设备");w.configure(bg="#0d1b2d");w.geometry("400x210")
-        tk.Label(w,text="设备名称",fg="white",bg="#0d1b2d").pack(anchor="w",padx=20,pady=(18,4));name=tk.Entry(w);name.pack(fill="x",padx=20)
-        tk.Label(w,text="SN（16位大写十六进制）",fg="white",bg="#0d1b2d").pack(anchor="w",padx=20,pady=(10,4));sn=tk.Entry(w);sn.pack(fill="x",padx=20)
-        def ok():
-            x=sn.get().strip().upper()
-            if len(x)!=16 or any(c not in "0123456789ABCDEF" for c in x):return messagebox.showerror("错误","SN 格式不正确")
-            if any(d["sn"] == x for d in self.devices):
-                return messagebox.showerror("错误","该 SN 已存在",parent=w)
-            new={"name":name.get().strip() or "新设备","sn":x,"online":False,"points":{}}
-            if not self.save(self.devices+[new]):return
-            self.devices.append(new);self.refresh();self.mqtt.reconnect_subscribe();w.destroy()
-        tk.Button(w,text="保存",command=ok,bg="#266fbd",fg="white",relief="flat",padx=20,pady=7).pack(pady=18)
+    def project_menu(self,event):
+        pid=self.tree.identify_row(event.y)
+        if not pid.startswith("p:"):return
+        if not hasattr(self,"project_popup"):
+            self.project_popup=tk.Menu(self.tree,tearoff=False,bg="#10243a",fg="#e7f0fb",
+                                       activebackground="#266fbd",activeforeground="white")
+        menu=self.project_popup
+        menu.delete(0,"end")
+        menu.add_command(label="修改项目名称",command=lambda:self.rename_project_dialog(pid))
+        try:
+            menu.tk_popup(event.x_root,event.y_root)
+        finally:
+            menu.grab_release()
+        return "break"
+
+    def rename_project_dialog(self,pid):
+        if not self.tree.exists(pid):return
+        old=pid[2:]
+        w=tk.Toplevel(self.root)
+        w.title("修改项目名称")
+        w.transient(self.root)
+        w.configure(bg="#07111f")
+        center_dialog(self.root,w,420,220)
+        tk.Label(w,text="修改项目名称",bg="#07111f",fg="#e7f0fb",
+                 font=("Microsoft YaHei UI",15,"bold")).pack(anchor="w",padx=20,pady=(14,10))
+        panel=tk.Frame(w,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1)
+        panel.pack(fill="x",padx=20)
+        tk.Label(panel,text=f"项目名称（包含 {len(self.tree.get_children(pid))} 台网关）",
+                 bg="#0d1b2d",fg="#99b3ce").pack(anchor="w",padx=12,pady=(8,4))
+        entry=tk.Entry(panel,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",font=("Segoe UI",10))
+        entry.pack(fill="x",padx=12,ipady=4,pady=(0,12))
+        entry.insert(0,old)
+        entry.selection_range(0,"end")
+        def submit(event=None):
+            name=entry.get().strip()
+            if name==old or self.rename_project(pid,name,w):w.destroy()
+        bar=tk.Frame(w,bg="#07111f")
+        bar.pack(fill="x",padx=20,pady=12)
+        for text,cmd,color in (("保存",submit,"#266fbd"),("取消",w.destroy,"#38536b")):
+            tk.Button(bar,text=text,command=cmd,bg=color,fg="white",relief="flat",width=10,pady=6).pack(side="right",padx=(8,0))
+        w.bind("<Return>",submit)
+        w.bind("<Escape>",lambda e:w.destroy())
+        w.grab_set()
+        entry.focus_set()
+
+    def rename_project(self,pid,name,parent):
+        new_id="p:"+name
+        if not name or self.tree.exists(new_id):
+            messagebox.showwarning("修改项目名称","项目名称已存在" if name else "请输入项目名称",parent=parent)
+            return False
+        members=[d for d in self.devices if (d.get("project") or "未分组")==pid[2:]]
+        if not members or not self.tree.exists(pid):return False
+        records=[dict(d,project=name) if d in members else d for d in self.devices]
+        if not self.save(records):return False
+        for d in members:d["project"]=name
+        selected=self.tree.selection()
+        self.tree.insert("",self.tree.index(pid),iid=new_id,text=name,tags=("project",),
+                         open=self.tree.item(pid,"open"))
+        for gid in self.tree.get_children(pid):
+            self.tree.move(gid,new_id,"end")
+        if self.tree.focus()==pid:self.tree.focus(new_id)
+        if selected==(pid,):self.tree.selection_set(new_id)
+        self.tree.delete(pid)
+        self.select()
+        return True
+
     def selected_gateway_index(self):
         s=self.tree.selection()
-        if not s:return None
-        parts=s[0].split(":")
-        return next((i for i,d in enumerate(self.devices) if d["sn"] == parts[1]), None)
+        if not s or not s[0].startswith(("g:","d:")):return None
+        sn=s[0].split(":")[1]
+        return next((i for i,d in enumerate(self.devices) if d["sn"]==sn),None)
+
+    def add(self):
+        self.gateway_dialog()
+
     def edit_device(self):
         idx=self.selected_gateway_index()
-        if idx is None or idx>=len(self.devices):return messagebox.showinfo("提示","请先选择一个网关")
-        d=self.devices[idx];w=tk.Toplevel(self.root);w.title("修改设备");w.configure(bg="#0d1b2d");w.geometry("400x210")
-        tk.Label(w,text="设备名称",fg="white",bg="#0d1b2d").pack(anchor="w",padx=20,pady=(18,4));name=tk.Entry(w);name.pack(fill="x",padx=20);name.insert(0,d.get("name",""))
-        tk.Label(w,text="SN（16位大写十六进制）",fg="white",bg="#0d1b2d").pack(anchor="w",padx=20,pady=(10,4));sn=tk.Entry(w);sn.pack(fill="x",padx=20);sn.insert(0,d.get("sn",""))
+        if idx is None:return messagebox.showinfo("提示","请先选择一个网关")
+        self.gateway_dialog(self.devices[idx])
+
+    def gateway_dialog(self,original=None):
+        title="修改网关" if original else "添加网关"
+        w=tk.Toplevel(self.root)
+        w.title(title)
+        w.transient(self.root)
+        w.configure(bg="#07111f")
+        center_dialog(self.root,w,460,365)
+        tk.Label(w,text=title,bg="#07111f",fg="#e7f0fb",font=("Microsoft YaHei UI",15,"bold")).pack(anchor="w",padx=20,pady=(14,10))
+        panel=tk.Frame(w,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1,padx=16,pady=10)
+        panel.pack(fill="x",padx=20)
+        panel.columnconfigure(0,weight=1)
+        bg,fg="#071625","#e7f0fb"
+        for row,label in enumerate(("所属项目","网关名称","SN（16 位十六进制）")):
+            tk.Label(panel,text=label,bg="#0d1b2d",fg="#99b3ce").grid(row=2*row,column=0,sticky="w",pady=(4,3))
+        projects=[pid[2:] for pid in self.tree.get_children()]
+        selection=self.tree.selection()
+        default=""
+        if selection:
+            node=selection[0]
+            while self.tree.parent(node):node=self.tree.parent(node)
+            default=node[2:]
+        style="Project.TCombobox"
+        self.style.configure(style,fieldbackground=bg,background=bg,foreground=fg,arrowcolor=fg,
+                             bordercolor="#1d3853",lightcolor=bg,darkcolor=bg,padding=5)
+        self.style.map(style,fieldbackground=[("",bg)],background=[("",bg)],foreground=[("",fg)],
+                       selectbackground=[("",bg)],selectforeground=[("",fg)])
+        for option,color in (("background",bg),("foreground",fg),("selectBackground","#266fbd"),("selectForeground","white")):
+            self.root.option_add("*projectpicker*Listbox."+option,color)
+        picker=ttk.Combobox(panel,name="projectpicker",values=projects,state="readonly",style=style)
+        picker.set((original or {}).get("project",default))
+        picker.grid(row=1,column=0,sticky="ew")
+        def field(key,row):
+            entry=tk.Entry(panel,name=key,bg=bg,fg=fg,insertbackground=fg,relief="flat",font=("Segoe UI",10))
+            entry.grid(row=row,column=0,columnspan=2,sticky="ew",ipady=4,pady=(0,5))
+            return entry
+        project=field("project",1)
+        project.grid_configure(columnspan=1)
+        project.grid_remove()
+        name=field("name",3)
+        sn=field("sn",5)
+        if original:
+            name.insert(0,original["name"])
+            sn.insert(0,original["sn"])
+        def toggle():
+            if picker.winfo_manager():
+                picker.grid_remove()
+                project.grid()
+                switch.configure(text="选择已有")
+                project.focus_set()
+            else:
+                project.grid_remove()
+                picker.grid()
+                switch.configure(text="新增项目")
+        switch=tk.Button(panel,text="新增项目",command=toggle,bg="#167765",fg="white",relief="flat",padx=10)
+        switch.grid(row=1,column=1,padx=(8,0))
+        if not projects:toggle();switch.configure(state="disabled")
         def ok():
-            new_sn=sn.get().strip().upper()
-            if len(new_sn)!=16 or any(c not in "0123456789ABCDEF" for c in new_sn):return messagebox.showerror("错误","SN 格式不正确")
-            if not any(x is d for x in self.devices):
-                return messagebox.showerror("错误","原网关已删除",parent=w)
-            if any(x is not d and x["sn"]==new_sn for x in self.devices):
-                return messagebox.showerror("错误","该 SN 已存在",parent=w)
-            old_sn = d["sn"]
-            new_name=name.get().strip() or "新设备"
-            if not self.save([dict(item if old_sn==new_sn else {},sn=new_sn,name=new_name) if item is d else item for item in self.devices]):return
-            if old_sn != new_sn:
-                self.forget_gateway(old_sn)
-                d.clear()
-                d.update(sn=new_sn, online=False)
-                if self.selected_sn == old_sn:
-                    self.selected_sn, self.selected_dev = new_sn, None
-            d["name"] = new_name
+            group=(picker if picker.winfo_manager() else project).get().strip()
+            label=name.get().strip()
+            x=sn.get().strip().upper()
+            def warn(msg):messagebox.showwarning(title,msg,parent=w)
+            if not group:return warn("请选择或输入项目名称")
+            if not label:return warn("请输入网关名称")
+            if not re.fullmatch("[0-9A-F]{16}",x):return warn("SN 应为 16 位十六进制字符")
+            if any(d is not original and d["sn"]==x for d in self.devices):return warn("该 SN 已存在")
+            if original and not any(d is original for d in self.devices):return warn("原网关已删除")
+            old=original["sn"] if original else None
+            record=dict(project=group,name=label,sn=x)
+            updated=dict(original if old==x else {"online":False},**record)
+            items=[updated if d is original else d for d in self.devices]
+            if not original:items.append(updated)
+            if not self.save(items):return
+            if original:
+                if old!=x:
+                    self.forget_gateway(old)
+                    original.clear()
+                original.update(updated)
+            else:self.devices.append(updated)
             self.refresh()
-            self.refresh_live_view(new_sn)
-            if old_sn != new_sn:
-                self.mqtt.reconnect_subscribe()
+            iid="g:"+x
+            self.tree.see(iid)
+            self.tree.selection_set(iid)
+            self.select()
             w.destroy()
-        tk.Button(w,text="保存",command=ok,bg="#266fbd",fg="white",relief="flat",padx=20,pady=7).pack(pady=18)
+            if old!=x:self.mqtt.reconnect_subscribe()
+        bar=tk.Frame(w,bg="#07111f")
+        bar.pack(fill="x",padx=20,pady=14)
+        for text,cmd,color in (("保存",ok,"#266fbd"),("取消",w.destroy,"#38536b")):
+            tk.Button(bar,text=text,command=cmd,bg=color,fg="white",relief="flat",width=10,pady=6).pack(side="right",padx=(8,0))
+        w.bind("<Escape>",lambda e:w.destroy())
+        w.grab_set()
+
     def delete_device(self):
         idx=self.selected_gateway_index()
         if idx is None or idx>=len(self.devices):return messagebox.showinfo("提示","请先选择一个网关")
         d=self.devices[idx]
-        if not messagebox.askyesno("确认删除","确定从设备列表删除网关“"+d.get("name",d.get("sn",""))+"”及其挂载设备吗？"):return
+        if not messagebox.askyesno("确认删除","确定从网关列表删除网关“"+d.get("name",d.get("sn",""))+"”及其挂载设备吗？"):return
         if not self.save([item for item in self.devices if item is not d]):return
         self.devices.pop(idx)
         self.forget_gateway(d["sn"])
@@ -1441,10 +1614,10 @@ class App:
         self.selected_sn=self.selected_dev=None
         self.refresh()
         if self.devices:
-            self.tree.selection_set("g:"+self.devices[0]["sn"])
+            self.tree.selection_set(self.tree.get_children()[0])
             self.select()
         else:
-            self.title.configure(text="请选择设备")
+            self.title.configure(text="请选择项目或网关")
             self.meta.configure(text="")
             self.gateway_status.configure(text="尚未读取网关参数",fg="#89a0b8")
             for widget in (self.info,self.points_title,self.points_area,self.control_bar,self.gateway_toolbar):
