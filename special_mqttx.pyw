@@ -9,7 +9,7 @@ from tkinter import ttk, messagebox
 
 BROKER="broker.emqx.io"; PORT=1883
 LOG_LIMIT=1000
-RAW_PANEL_WIDTH=390
+RAW_PANEL_WIDTH=384
 
 def save_json(path,data):
     temp=None
@@ -337,7 +337,7 @@ class FirmwareImport(tk.Toplevel):
 
 class App:
     def __init__(self,root):
-        self.root=root; root.title("MQTTX Control Room"); root.geometry("1631x1100"); root.minsize(980,650)
+        self.root=root; root.title("MQTTX Control Room"); root.geometry("1641x1100"); root.minsize(980,650)
         self.seen_timer=None; self.devices=self.load(); self.ota_profile=self.load_ota_profile(); self.selected=0; self.selected_dev=None; self.suppress_auto_read=False; self.vars={}; self.point_tables=self.load_point_tables()
         self.style=ttk.Style(); self.style.theme_use("clam"); self.style.configure("Treeview",rowheight=34,background="#102238",foreground="#e9f2fb",fieldbackground="#102238"); self.style.configure("TButton",padding=8)
         self.ui_queue=queue.Queue()
@@ -503,40 +503,42 @@ class App:
         tk.Label(top,text="实时设备监控",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",25,"bold")).pack(anchor="w")
         self.status=tk.Label(top,text="● 正在连接 MQTT 服务器",fg="#ffc857",bg="#07111f",font=("Segoe UI",11));self.status.pack(anchor="e")
         body=tk.Frame(self.root,bg="#07111f");body.pack(fill="both",expand=True,padx=24,pady=(0,24))
-        left=tk.Frame(body,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);left.pack(side="left",fill="y",padx=(0,16))
+        panel_style=dict(bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1)
+        left=tk.Frame(body,**panel_style);left.pack(side="left",fill="y",padx=(0,16))
         tk.Label(left,text="设备列表",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",14,"bold")).pack(anchor="w",padx=16,pady=14)
         self.tree=ttk.Treeview(left,columns=("name","sn","state","last_seen"),show="headings",height=18);self.tree.heading("name",text="名称");self.tree.heading("sn",text="SN");self.tree.heading("state",text="状态");self.tree.heading("last_seen",text="最后在线时间");self.tree.column("name",width=185);self.tree.column("sn",width=158);self.tree.column("state",width=54);self.tree.column("last_seen",width=134,anchor="center");self.tree.tag_configure("online",foreground="#4fe0a2");self.tree.tag_configure("offline",foreground="#e7f0fb");self.tree.pack(padx=10);self.tree.bind("<<TreeviewSelect>>",self.select);self.tree.bind("<ButtonRelease-1>",self.force_tree_click)
         tk.Button(left,text="＋ 添加设备",command=self.add,bg="#266fbd",fg="white",relief="flat",padx=16,pady=8).pack(fill="x",padx=16,pady=16)
         manage=tk.Frame(left,bg="#0d1b2d");manage.pack(fill="x",padx=16,pady=(0,16))
         tk.Button(manage,text="修改",command=self.edit_device,bg="#38536b",fg="white",relief="flat",padx=10,pady=6).pack(side="left",expand=True,fill="x",padx=(0,4))
         tk.Button(manage,text="删除",command=self.delete_device,bg="#713648",fg="white",relief="flat",padx=10,pady=6).pack(side="left",expand=True,fill="x",padx=(4,0))
-        self.split=ttk.PanedWindow(body,orient="horizontal");self.split.pack(side="left",fill="both",expand=True)
-        right=tk.Frame(self.split,bg="#07111f");raw_panel=tk.Frame(self.split,bg="#06101b",width=RAW_PANEL_WIDTH)
-        self.split.add(right,weight=4);self.split.add(raw_panel,weight=1)
+        self.split=tk.PanedWindow(body,orient="horizontal",bg=body["bg"],bd=0,sashwidth=16,sashpad=0,sashrelief="flat",showhandle=False,opaqueresize=True);self.split.pack(side="left",fill="both",expand=True)
+        right=tk.Frame(self.split,**panel_style,padx=8,pady=10)
+        raw_panel=tk.Frame(self.split,**panel_style,width=RAW_PANEL_WIDTH)
+        self.split.add(right,stretch="always");self.split.add(raw_panel,stretch="never",width=RAW_PANEL_WIDTH)
         self.split.bind("<Configure>",self.resize_raw_panel)
         self.root.after(200,self.resize_raw_panel)
-        self.title=tk.Label(right,text="请选择设备",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",18,"bold"));self.title.pack(anchor="w")
-        self.meta=tk.Label(right,text="",fg="#89a0b8",bg="#07111f");self.meta.pack(anchor="w",pady=(4,16))
-        self.gateway_toolbar=tk.Frame(right,bg="#07111f")
+        self.title=tk.Label(right,text="请选择设备",fg="#e7f0fb",bg=panel_style["bg"],font=("Segoe UI",18,"bold"));self.title.pack(anchor="w")
+        self.meta=tk.Label(right,text="",fg="#89a0b8",bg=panel_style["bg"]);self.meta.pack(anchor="w",pady=(4,16))
+        self.gateway_toolbar=tk.Frame(right,bg=panel_style["bg"])
         self.config_button=tk.Button(self.gateway_toolbar,text="配置参数",command=self.open_gateway_config,bg="#266fbd",fg="white",relief="flat",padx=12,pady=7)
         tk.Button(self.gateway_toolbar,text="查询网关参数",command=self.call,bg="#266fbd",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(0,8))
         tk.Button(self.gateway_toolbar,text="刷新设备信息",command=self.refresh_devices,bg="#38536b",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(0,8))
         tk.Button(self.gateway_toolbar,text="远程重启",command=lambda:self.gateway_action("reboot"),bg="#8b5a24",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(0,8))
         tk.Button(self.gateway_toolbar,text="恢复出厂设置",command=lambda:self.gateway_action("factoryReset"),bg="#803b4b",fg="white",relief="flat",padx=10,pady=7).pack(side="left")
         tk.Button(self.gateway_toolbar,text="OTA升级",command=self.open_ota,bg="#8a4fb3",fg="white",relief="flat",padx=10,pady=7).pack(side="left",padx=(8,0))
-        self.config_button.pack(side="right",padx=(8,18))
-        self.info=tk.Frame(right,bg="#07111f")
-        self.info_canvas=tk.Canvas(self.info,bg="#07111f",highlightthickness=0)
+        self.config_button.pack(side="right",padx=(8,8))
+        self.info=tk.Frame(right,bg=panel_style["bg"])
+        self.info_canvas=tk.Canvas(self.info,bg=panel_style["bg"],highlightthickness=0)
         scroller=ttk.Scrollbar(self.info,orient="vertical",command=self.info_canvas.yview)
         self.info_canvas.configure(yscrollcommand=scroller.set)
         self.info_canvas.pack(side="left",fill="both",expand=True)
-        grid=tk.Frame(self.info_canvas,bg="#07111f")
+        grid=tk.Frame(self.info_canvas,bg=panel_style["bg"])
         window=self.info_canvas.create_window(0,0,anchor="nw",window=grid)
         def resize_info(event):
             width=self.info_canvas.winfo_width()
             height=self.info_canvas.winfo_height()
             if width<2:return
-            columns=2 if width>=600 else 1
+            columns=2 if width>=582 else 1
             if getattr(self,"info_columns",None)!=columns:
                 self.info_columns=columns
                 for row in range(6):grid.rowconfigure(row,uniform="rows" if row<6//columns else "")
@@ -600,22 +602,22 @@ class App:
                 tk.Label(box,text=label,fg="#89a0b8",bg="#10243a").pack(anchor="w")
                 ent=tk.Entry(box,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=12);ent.pack(anchor="w",pady=4);self.gateway_entries[tag]=ent
         tk.Button(self.gateway_editor,text="写入网关参数",command=self.write_gateway,bg="#266fbd",fg="white",relief="flat",padx=10).grid(row=2,column=0,columnspan=2,padx=8,pady=8,sticky="w")
-        self.gateway_actions=tk.Frame(right,bg="#07111f")
+        self.gateway_actions=tk.Frame(right,bg=panel_style["bg"])
         tk.Button(self.gateway_actions,text="远程重启",command=lambda:self.gateway_action("reboot"),bg="#8b5a24",fg="white",relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
         tk.Button(self.gateway_actions,text="恢复出厂设置",command=lambda:self.gateway_action("factoryReset"),bg="#803b4b",fg="white",relief="flat",padx=12,pady=7).pack(side="left")
-        self.gateway_status=tk.Label(right,text="尚未读取网关参数",fg="#89a0b8",bg="#07111f",font=("Segoe UI",9));self.gateway_status.pack(anchor="w",pady=(4,0))
+        self.gateway_status=tk.Label(right,text="尚未读取网关参数",fg="#89a0b8",bg=panel_style["bg"],font=("Segoe UI",9));self.gateway_status.pack(anchor="w",pady=(4,0))
         self.gateway_messages = {}
         self.pending = {}
         self.mid_counter = int.from_bytes(os.urandom(4),"big") % 99999999
         self.selected_sn = None
         self.ota_window=None;self.ota_entries={};self.ota_mid=None;self.ota_download_ok=False;self.ota_verify_ok=False
         self.root.protocol("WM_DELETE_WINDOW",self.close_main)
-        self.points_title=tk.Label(right,text="设备点位仪表盘",fg="#e7f0fb",bg="#07111f",font=("Segoe UI",13,"bold"));self.points_title.pack(anchor="w",pady=(16,6))
-        self.points_area=tk.Frame(right,bg="#07111f");self.points_area.pack(fill="x")
-        self.points_canvas=tk.Canvas(self.points_area,bg="#07111f",highlightthickness=0,height=500)
+        self.points_title=tk.Label(right,text="设备点位仪表盘",fg="#e7f0fb",bg=panel_style["bg"],font=("Segoe UI",13,"bold"));self.points_title.pack(anchor="w",pady=(16,6))
+        self.points_area=tk.Frame(right,bg=panel_style["bg"]);self.points_area.pack(fill="x")
+        self.points_canvas=tk.Canvas(self.points_area,bg=panel_style["bg"],highlightthickness=0,height=500)
         points_scroll=ttk.Scrollbar(self.points_area,orient="vertical",command=self.points_canvas.yview);points_scroll.pack(side="right",fill="y")
         self.points_canvas.pack(side="left",fill="both",expand=True);self.points_canvas.configure(yscrollcommand=points_scroll.set)
-        self.points_frame=tk.Frame(self.points_canvas,bg="#07111f");self.points_window=self.points_canvas.create_window((0,0),window=self.points_frame,anchor="nw")
+        self.points_frame=tk.Frame(self.points_canvas,bg=panel_style["bg"]);self.points_window=self.points_canvas.create_window((0,0),window=self.points_frame,anchor="nw")
         self.points_frame.bind("<Configure>",lambda e:self.points_canvas.configure(scrollregion=self.points_canvas.bbox("all")))
         self.points_canvas.bind("<Configure>",lambda e:self.points_canvas.itemconfigure(self.points_window,width=e.width))
         def scroll_details(event):
@@ -628,10 +630,10 @@ class App:
         self.query_button=tk.Button(self.control_bar,text="查询网关参数",command=self.call,bg="#266fbd",fg="white",relief="flat",padx=12,pady=8);self.query_button.pack(side="left",padx=14,pady=14)
         self.refresh_devices_button=tk.Button(self.control_bar,text="刷新设备信息",command=self.refresh_devices,bg="#38536b",fg="white",relief="flat",padx=12,pady=8);self.refresh_devices_button.pack(side="left",padx=(0,14),pady=14)
         self.control_bar.pack_forget()
-        raw_header=tk.Frame(raw_panel,bg="#06101b");raw_header.pack(fill="x",padx=12,pady=(10,4))
-        self.raw_title=tk.Label(raw_header,text="原始消息流",fg="#e7f0fb",bg="#06101b",font=("Segoe UI",13,"bold"));self.raw_title.pack(side="left")
+        raw_header=tk.Frame(raw_panel,bg=panel_style["bg"]);raw_header.pack(fill="x",padx=16,pady=(10,4))
+        self.raw_title=tk.Label(raw_header,text="原始消息流",fg="#e7f0fb",bg=panel_style["bg"],font=("Segoe UI",14,"bold"));self.raw_title.pack(side="left")
         tk.Button(raw_header,text="清屏",command=self.clear_log,bg="#26384b",fg="#e7f0fb",relief="flat",padx=8,pady=3).pack(side="right")
-        self.log=tk.Text(raw_panel,bg="#06101b",fg="#9eb8cf",insertbackground="white",height=10,relief="flat",font=("Consolas",10));self.log.pack(fill="both",expand=True,padx=10,pady=(4,10))
+        self.log=tk.Text(raw_panel,bg="#102238",padx=6,pady=6,fg="#9eb8cf",insertbackground="white",height=10,relief="flat",font=("Consolas",10));self.log.pack(fill="both",expand=True,padx=10,pady=(4,10))
         self.log_lines=deque()
         self.log.configure(state="disabled")
         self.refresh()
@@ -642,7 +644,7 @@ class App:
     def set_raw_sash(self):
         try:
             width=self.split.winfo_width()
-            self.split.sashpos(0,max(300,width-RAW_PANEL_WIDTH))
+            self.split.sash_place(0,max(300,width-RAW_PANEL_WIDTH-int(self.split["sashwidth"])),0)
         except tk.TclError:
             pass
     def post(self,delay,callback,*args):
@@ -773,7 +775,7 @@ class App:
                 detail += f"  ·  未安装或无效的点表 {d['point_table_id']}"
             self.meta.configure(text=d["sn"]+"  ·  "+detail)
             if not self.info.winfo_manager():
-                self.config_button.pack(side="right",padx=(8,18))
+                self.config_button.pack(side="right",padx=(8,8))
                 self.info.pack_forget();self.gateway_toolbar.pack_forget()
                 self.gateway_toolbar.pack(fill="x",pady=(0,8))
                 self.info.pack(fill="both",expand=True)
