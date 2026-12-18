@@ -337,8 +337,8 @@ class FirmwareImport(tk.Toplevel):
 
 class App:
     def __init__(self,root):
-        self.root=root; root.title("MQTTX Control Room"); root.geometry("1600x1100"); root.minsize(980,650)
-        self.devices=self.load(); self.ota_profile=self.load_ota_profile(); self.selected=0; self.selected_dev=None; self.suppress_auto_read=False; self.vars={}; self.point_tables=self.load_point_tables()
+        self.root=root; root.title("MQTTX Control Room"); root.geometry("1631x1100"); root.minsize(980,650)
+        self.seen_timer=None; self.devices=self.load(); self.ota_profile=self.load_ota_profile(); self.selected=0; self.selected_dev=None; self.suppress_auto_read=False; self.vars={}; self.point_tables=self.load_point_tables()
         self.style=ttk.Style(); self.style.theme_use("clam"); self.style.configure("Treeview",rowheight=34,background="#102238",foreground="#e9f2fb",fieldbackground="#102238"); self.style.configure("TButton",padding=8)
         self.ui_queue=queue.Queue()
         self.point_widgets={}
@@ -356,14 +356,21 @@ class App:
                 for d in data
             ):
                 raise ValueError("网关名单格式错误或缺少 SN")
-            return [{"name":d.get("name") or "新设备","sn":d["sn"],"online":False} for d in data]
+            devices=[]
+            for d in data:
+                item=dict(name=d.get("name") or "新设备",sn=d["sn"],online=False)
+                seen=d.get("last_seen")
+                if type(seen) in (float,int) and 0 < seen < 32503680000:
+                    item["last_seen"]=seen
+                devices.append(item)
+            return devices
         except FileNotFoundError:
             return []
         except (OSError,ValueError) as exc:
             messagebox.showerror("读取网关名单失败",f"{CFG}\n{exc}\n请修复名单后重新启动，原文件未被覆盖。")
             raise SystemExit(1)
     def save(self,devices):
-        records=[{"name":d["name"],"sn":d["sn"]} for d in devices]
+        records=[{k:d[k] for k in ("name","sn","last_seen") if k in d} for d in devices]
         try:save_json(CFG,records)
         except (OSError,ValueError) as exc:
             messagebox.showerror("网关名单保存失败",f"{CFG}\n{exc}\n本次修改未生效。")
@@ -498,7 +505,7 @@ class App:
         body=tk.Frame(self.root,bg="#07111f");body.pack(fill="both",expand=True,padx=24,pady=(0,24))
         left=tk.Frame(body,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1);left.pack(side="left",fill="y",padx=(0,16))
         tk.Label(left,text="设备列表",fg="#e7f0fb",bg="#0d1b2d",font=("Segoe UI",14,"bold")).pack(anchor="w",padx=16,pady=14)
-        self.tree=ttk.Treeview(left,columns=("name","sn","state"),show="headings",height=18);self.tree.heading("name",text="名称");self.tree.heading("sn",text="SN");self.tree.heading("state",text="状态");self.tree.column("name",width=140);self.tree.column("sn",width=145);self.tree.column("state",width=60);self.tree.tag_configure("online",foreground="#4fe0a2");self.tree.tag_configure("offline",foreground="#e7f0fb");self.tree.pack(padx=10);self.tree.bind("<<TreeviewSelect>>",self.select);self.tree.bind("<ButtonRelease-1>",self.force_tree_click)
+        self.tree=ttk.Treeview(left,columns=("name","sn","state","last_seen"),show="headings",height=18);self.tree.heading("name",text="名称");self.tree.heading("sn",text="SN");self.tree.heading("state",text="状态");self.tree.heading("last_seen",text="最后在线时间");self.tree.column("name",width=185);self.tree.column("sn",width=158);self.tree.column("state",width=54);self.tree.column("last_seen",width=134,anchor="center");self.tree.tag_configure("online",foreground="#4fe0a2");self.tree.tag_configure("offline",foreground="#e7f0fb");self.tree.pack(padx=10);self.tree.bind("<<TreeviewSelect>>",self.select);self.tree.bind("<ButtonRelease-1>",self.force_tree_click)
         tk.Button(left,text="＋ 添加设备",command=self.add,bg="#266fbd",fg="white",relief="flat",padx=16,pady=8).pack(fill="x",padx=16,pady=16)
         manage=tk.Frame(left,bg="#0d1b2d");manage.pack(fill="x",padx=16,pady=(0,16))
         tk.Button(manage,text="修改",command=self.edit_device,bg="#38536b",fg="white",relief="flat",padx=10,pady=6).pack(side="left",expand=True,fill="x",padx=(0,4))
@@ -713,7 +720,8 @@ class App:
             gid = "g:" + d["sn"]
             child = f"d:{d['sn']}:{MQTT_DEVICE_ID}"
             online = d.get("online")
-            values = ("网关 · " + d.get("name",""), d["sn"], "在线" if online else "离线")
+            seen = time.strftime("%Y-%m-%d %H:%M", time.localtime(d["last_seen"])) if d.get("last_seen") else "—"
+            values = ("网关 · " + d.get("name",""), d["sn"], "在线" if online else "离线", seen)
             tags = ("online" if online else "offline",)
             if self.tree.exists(gid):
                 if tuple(self.tree.item(gid,"values"))!=values or tuple(self.tree.item(gid,"tags"))!=tags:
@@ -1196,10 +1204,17 @@ class App:
                 for child in w.winfo_children():
                     if isinstance(child,tk.Button):child.configure(state="disabled")
         tk.Button(self.ota_button_bar,text="确认",command=self.close_ota,bg="#266fbd",fg="white",relief="flat",padx=18,pady=7).pack(side="right",padx=(8,24))
+    def flush_seen(self):
+        self.seen_timer=None
+        self.save(self.devices)
+
     def close_main(self):
         if self.ota_mid is not None:
             self.ota_window.lift()
             return messagebox.showwarning("OTA 进行中","请等待升级应答或超时后再退出。",parent=self.ota_window)
+        if self.seen_timer is not None:
+            self.root.after_cancel(self.seen_timer)
+            self.flush_seen()
         self.root.destroy()
 
     def close_ota(self):
@@ -1305,7 +1320,10 @@ class App:
             # 新一轮上线必须等本次网关参数确认点表，允许设备数据先到。
             for key in (*self.gateway_keys, "attached"):
                 d.pop(key, None)
-        d["online"]=True;d["last_seen"]=time.time();d["last"]="刚刚"; data=obj.get("d",{})
+        now=time.time()
+        if self.seen_timer is None and int(d.get("last_seen",0)//60)!=int(now//60):
+            self.seen_timer=self.root.after(2000,self.flush_seen)
+        d["online"]=True;d["last_seen"]=now;d["last"]="刚刚"; data=obj.get("d",{})
         if topic.startswith("/d/"):
             dev_body = data.get(MQTT_DEVICE_ID) if isinstance(data, dict) else None
             if isinstance(dev_body, dict):
@@ -1395,7 +1413,7 @@ class App:
                 return messagebox.showerror("错误","该 SN 已存在",parent=w)
             old_sn = d["sn"]
             new_name=name.get().strip() or "新设备"
-            if not self.save([dict(sn=new_sn,name=new_name) if item is d else item for item in self.devices]):return
+            if not self.save([dict(item if old_sn==new_sn else {},sn=new_sn,name=new_name) if item is d else item for item in self.devices]):return
             if old_sn != new_sn:
                 self.forget_gateway(old_sn)
                 d.clear()
