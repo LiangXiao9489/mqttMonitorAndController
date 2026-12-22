@@ -7,13 +7,45 @@ from unittest.mock import Mock, patch
 m=runpy.run_path(str(Path(__file__).resolve().parents[1]/"special_mqttx.pyw"))
 packet=m["packet"]
 conn=packet(32,b"\0\0")
-sub=packet(144,b"\0\1\1\1")
+sub=packet(144,b"\0\1\1\1\1")
 
 class Transport(unittest.TestCase):
     def setUp(self):
         self.app=Mock(devices=[dict(sn="A")])
         self.client=m["MQTT"](self.app)
         self.sock=Mock()
+
+    def test_heartbeat(self):
+        app=m["App"].__new__(m["App"])
+        device=dict(sn="A",online=False)
+        app.devices=[device]
+        app.root=Mock()
+        app.seen_timer=None
+        app.refresh=Mock()
+        app.refresh_live_view=Mock()
+        app.gateway_messages={}
+        app.gateway_keys=()
+        app.save=Mock()
+        app.post=lambda delay,fn,*args:fn(*args)
+        self.client.app=app
+        frame=b'\0\5/d3/A\0\7{"ts":"1700000000"}'
+        with patch("time.time",return_value=1700000010):
+            self.client.receive(self.sock,0x33,frame)
+            self.sock.sendall.assert_called_with(packet(64,b"\0\7"))
+            self.assertFalse(device["online"])
+            self.assertEqual(device["last_seen"],1700000000)
+            app.root.after.call_args.args[1]()
+            app.save.assert_called_once_with(app.devices)
+            for ts in ("1699999000","bad",1800000000,None):
+                app.heartbeat("A",{"ts":ts},True)
+            self.assertEqual(device["last_seen"],1700000000)
+            self.client.receive(self.sock,0x32,frame)
+            self.assertTrue(device["online"])
+        with patch("time.time",return_value=1700000181):
+            app.check_online()
+            self.assertFalse(device["online"])
+            self.client.receive(self.sock,0x32,frame)
+            self.assertFalse(device["online"])
 
     def test_fragment(self):
         reader=m["PacketReader"]()
@@ -40,13 +72,14 @@ class Transport(unittest.TestCase):
             with self.assertRaisesRegex(ConnectionError,"心跳应答超时"):
                 self.client.session(self.sock,0)
         frames=[x.args[0] for x in self.sock.sendall.call_args_list]
+        self.assertIn(b"/d3/A",frames[1])
         self.assertEqual(frames.count(packet(192)),2)
         self.assertIn(packet(64,b"\0\5"),frames)
         self.app.post.assert_any_call(0,self.app.message,"/d/A",{"t":"real"},'{"t":"real"}')
         self.assertEqual(self.app.post.call_count,2)
 
     def test_reject(self):
-        self.sock.recv.side_effect=[conn,packet(144,b"\0\1\1\x80")]
+        self.sock.recv.side_effect=[conn,packet(144,b"\0\1\1\x80\1")]
         with self.assertRaisesRegex(ConnectionError,"订阅失败"):
             self.client.session(self.sock,0)
         self.app.post.assert_not_called()

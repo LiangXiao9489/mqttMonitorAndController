@@ -1,0 +1,27 @@
+{
+  "table_id": 8,
+  "name": "安科瑞电表",
+  "version": "EPM_acrel_1.0.0",
+  "points": [
+    {
+      "tag": "energy_forward_raw",
+      "rw": "r",
+      "label": "原始电量"
+    },
+    {
+      "tag": "pt_ratio",
+      "rw": "r",
+      "label": "电压变比 PT"
+    },
+    {
+      "tag": "ct_ratio",
+      "rw": "r",
+      "label": "电流变比 CT"
+    },
+    {
+      "tag": "energy_forward_active",
+      "rw": "r",
+      "label": "正向有功电能"
+    }
+  ]
+}

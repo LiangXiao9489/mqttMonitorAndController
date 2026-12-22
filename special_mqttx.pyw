@@ -121,7 +121,7 @@ class MQTT:
             if k!=expected:raise ConnectionError("MQTT 握手应答异常")
             if expected==0x20:
                 if len(d)!=2 or d[1]!=0:raise ConnectionError("Broker 拒绝连接")
-                topics=[f"/{p}/{x['sn']}".encode() for x in self.app.devices for p in ("d","d2")]
+                topics=[f"/{p}/{x['sn']}".encode() for x in self.app.devices for p in ("d","d2","d3")]
                 if topics:
                     body=b"\x00\x01"+b"".join(struct.pack("!H",len(t))+t+b"\x01" for t in topics)
                     s.sendall(packet(0x82,body))
@@ -129,9 +129,12 @@ class MQTT:
                     deadline=time.monotonic()+10
                     continue
             else:
-                if d[:2]!=b"\x00\x01" or len(d)!=2+len(topics) or any(v>1 for v in d[2:]):
+                if d[:2]!=b"\x00\x01" or len(d)!=2+len(topics) or any(
+                    v>1 and not (i%3==2 and v==128) for i,v in enumerate(d[2:])):
                     raise ConnectionError("订阅失败，请检查 Topic 权限")
-                self.app.event("broker",f"已订阅 {len(topics)} 个 Topic")
+                denied=d[2:].count(128)
+                self.app.event("broker",f"已订阅 {len(topics)-denied} 个 Topic")
+                if denied:self.app.event("broker",f"{denied} 个 /d3 心跳订阅被拒绝，请检查 Topic 权限")
             with self.lock:
                 if generation!=self.generation:raise ConnectionError("设备名单已更新")
                 self.sock=s
@@ -150,11 +153,15 @@ class MQTT:
             with self.lock:s.sendall(packet(0x40,d[pos:pos+2]))
             pos+=2
         raw=d[pos:].decode(errors="replace")
+        if topic.startswith("/d3/") and not raw:return  # 清除保留消息
         try:obj=json.loads(raw)
         except (ValueError,RecursionError) as exc:
             self.app.event(topic,"JSON 解析失败: "+str(exc))
             return
-        self.app.post(0,self.app.message,topic,obj,raw)
+        if topic.startswith("/d3/"):
+            self.app.post(0,self.app.heartbeat,topic[4:],obj,bool(k&1))
+        else:
+            self.app.post(0,self.app.message,topic,obj,raw)
 
     def reconnect_subscribe(self):
         with self.lock:
@@ -497,7 +504,7 @@ class App:
             try:interval=float(d.get("upload_interval_min") or 5)
             except (TypeError,ValueError):interval=5
             if not 1<=interval<=60:interval=5
-            timeout=max(90,interval*120+30)
+            timeout=180 if d.get("live_heartbeat") else max(90,interval*120+30)
             if d.get("online") and d.get("last_seen") and now-d["last_seen"]>timeout:
                 d["online"]=False
                 for tag in self.gateway_keys:
@@ -895,6 +902,7 @@ class App:
         if fallback and not order:
             tk.Label(self.points_frame, text="等待设备上报，也可以点击下方“读取设备全量”。",
                      fg="#89a0b8", bg="#07111f").pack(anchor="w", pady=8)
+        has_writes=any(rw in ("rw","w") for _,rw,_ in order)
         for tag,rw,label in order:
             unpolled=rw=="w" and tag in self.table_metadata[table_id].get("unpolled",[])
             card=tk.Frame(self.points_frame,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1);card.pack(fill="x",pady=4)
@@ -910,8 +918,9 @@ class App:
             access={"w":"只写","rw":"可写","r":"只读"}[rw]
             badge=tk.Label(card,text=access,fg="#4fe0a2" if writable else "#89a0b8",bg="#10243a",font=("Segoe UI",9,"bold"),width=5)
             badge.grid(row=0,column=4)
-            card.columnconfigure(5,minsize=96)
-            card.columnconfigure(6,minsize=64)
+            if has_writes:
+                card.columnconfigure(5,minsize=96)
+                card.columnconfigure(6,minsize=64)
             if writable:
                 ent=tk.Entry(card,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",width=11)
                 ent.grid(row=0,column=5,padx=5)
@@ -1334,6 +1343,31 @@ class App:
             else:
                 stage="下载确认已收到，等待校验确认…" if self.ota_download_ok else "校验确认已收到，等待下载确认…"
                 self.ota_status.configure(text=stage,fg="#ffc857")
+
+    def heartbeat(self,sn,obj,retained):
+        ts=obj.get("ts") if isinstance(obj,dict) else None
+        if isinstance(ts,str) and len(ts)==10 and ts.isascii() and ts.isdecimal():
+            ts=int(ts)
+        now=time.time()
+        if type(ts) is not int or not 1600000000<=ts<=now+60:return
+        d=next((x for x in self.devices if x["sn"]==sn),None)
+        if d is None:return
+        seen=min(ts,now)
+        changed=seen>d.get("last_seen",0)
+        if changed:
+            d["last_seen"]=seen
+            if self.seen_timer is None:
+                self.seen_timer=self.root.after(2000,self.flush_seen)
+        # 重订阅时的快照只能补时间，不能据此开启在线操作。
+        if retained or now-ts>180:
+            if changed:self.refresh(sn)
+            return
+        d["live_heartbeat"]=True
+        if not d.get("online"):
+            for key in (*self.gateway_keys,"attached"):d.pop(key,None)
+            d["online"]=True
+            self.refresh_live_view(sn)
+        elif changed:self.refresh(sn)
 
     def message(self,topic,obj,raw):
         parts = topic.split("/")

@@ -125,6 +125,18 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(a.tree.parent("g:2"),"p:未分组")
         self.assertEqual(a.devices[1]["project"],"新项目")
 
+    def test_acrel_meter(self):
+        a=self.a
+        self.reply("123456789","callack",point_table_id={"v":"8"})
+        a.tree.selection_set("d:0:1")
+        a.select()
+        values=dict(energy_forward_raw="1234",pt_ratio="10",ct_ratio="20",energy_forward_active="246800")
+        a.message("/d/0",{"t":"real","d":{"1":{k:{"v":v} for k,v in values.items()}}},"test")
+        self.assertEqual(set(a.point_widgets),set(values))
+        for tag,widgets in a.point_widgets.items():
+            self.assertIsNone(widgets[3])
+            self.assertEqual(widgets[0]["text"],values[tag])
+
     def test_live_view(self):
         a=self.a
         self.reply("123456789","callack",point_table_id={"v":"2"})
