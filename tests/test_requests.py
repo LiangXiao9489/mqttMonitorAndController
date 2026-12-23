@@ -137,6 +137,32 @@ class RequestTests(unittest.TestCase):
             self.assertIsNone(widgets[3])
             self.assertEqual(widgets[0]["text"],values[tag])
 
+    def test_huanyu_meter(self):
+        a=self.a
+        self.reply("123456789","callack",point_table_id={"v":"9"})
+        a.tree.selection_set("d:0:1")
+        a.select()
+        values=dict(p="-1234",energy_forward_raw="1234",energy_reverse_raw="50",
+                    pt_ratio="10",ct_ratio="20",energy_forward_active="2468",
+                    energy_reverse_active="100",p_forward="0",p_reverse="246.8")
+        a.message("/d/0",{"t":"real","d":{"1":{k:{"v":v} for k,v in values.items()}}},"test")
+        self.assertEqual(set(a.point_widgets),set(values))
+        for tag,widgets in a.point_widgets.items():
+            self.assertIsNone(widgets[3])
+            self.assertEqual(widgets[0]["text"],values[tag])
+
+        raw=dict(energy_forward_active="2468.000",energy_reverse_active="100.00000",
+                 p_forward="0.000000e-308",p_reverse="246.8000")
+        a.message("/d/0",{"t":"real","d":{"1":{k:{"v":v} for k,v in raw.items()}}},"test")
+        for tag in raw:
+            self.assertEqual(a.point_widgets[tag][0]["text"],values[tag])
+
+    def test_point_format(self):
+        display=self.a.message.__globals__["display_point_value"]
+        for raw, expected in [("-0.00","0"),("1.2300e-3","0.00123"),("1e-308","1e-308"),
+                              ("-1234","-1234"),("100.01","100.01"),("—","—"),("OFF","OFF")]:
+            self.assertEqual(display(raw),expected)
+
     def test_live_view(self):
         a=self.a
         self.reply("123456789","callack",point_table_id={"v":"2"})

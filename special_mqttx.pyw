@@ -1,6 +1,7 @@
 import json, os, queue, re, socket, struct, threading, time, tkinter as tk
 import tempfile
 from collections import deque
+from decimal import Decimal
 from urllib.parse import urlsplit, unquote, quote
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
@@ -10,6 +11,22 @@ from tkinter import ttk, messagebox
 BROKER="broker.emqx.io"; PORT=1883
 LOG_LIMIT=1000
 RAW_PANEL_WIDTH=384
+
+def display_point_value(value):
+    """只整理仪表盘读数，保留原始精度和写入框内容。"""
+    text = str(value)
+    if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,6})?", text):
+        return text
+    number = Decimal(text)
+    if not number:
+        return "0"
+    if "." not in text and "e" not in text.lower():
+        return text
+    # 极端指数保留科学计数法，避免展开大量零。
+    if not -6 <= number.adjusted() <= 15:
+        return text
+    plain = format(number, "f")
+    return plain.rstrip("0").rstrip(".") if "." in plain else plain
 
 def save_json(path,data):
     temp=None
@@ -933,7 +950,7 @@ class App:
         for tag,(val,quality,_,entry,unpolled) in self.point_widgets.items():
             item={} if unpolled else points.get(tag,{})
             if not isinstance(item,dict):item={"v":item}
-            self.update_label(val,str(item.get("v","—")))
+            self.update_label(val,display_point_value(item.get("v","—")))
             self.update_label(quality,"q="+str(item.get("q","—")))
             if entry is None or unpolled:continue
             value=str(item.get("v",""))

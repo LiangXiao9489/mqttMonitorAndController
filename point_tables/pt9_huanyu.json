@@ -1,0 +1,52 @@
+{
+  "table_id": 9,
+  "name": "环宇电气数显表",
+  "version": "EPM_huanyu_1.0.0",
+  "points": [
+    {
+      "tag": "p",
+      "rw": "r",
+      "label": "合相有功功率原值 (W)"
+    },
+    {
+      "tag": "energy_forward_raw",
+      "rw": "r",
+      "label": "正向电能原值 (0.01 kWh)"
+    },
+    {
+      "tag": "energy_reverse_raw",
+      "rw": "r",
+      "label": "反向电能原值 (0.01 kWh)"
+    },
+    {
+      "tag": "pt_ratio",
+      "rw": "r",
+      "label": "电压变比 PT"
+    },
+    {
+      "tag": "ct_ratio",
+      "rw": "r",
+      "label": "电流变比 CT"
+    },
+    {
+      "tag": "energy_forward_active",
+      "rw": "r",
+      "label": "正向有功电能 (kWh)"
+    },
+    {
+      "tag": "energy_reverse_active",
+      "rw": "r",
+      "label": "反向有功电能 (kWh)"
+    },
+    {
+      "tag": "p_forward",
+      "rw": "r",
+      "label": "正向有功功率 (kW)"
+    },
+    {
+      "tag": "p_reverse",
+      "rw": "r",
+      "label": "反向有功功率 (kW)"
+    }
+  ]
+}
