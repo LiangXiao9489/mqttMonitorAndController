@@ -1,0 +1,37 @@
+{
+  "table_id": 10,
+  "name": "湖北庄新款热表",
+  "version": "EPM_hubeizhuang_heat_meter_1.0.0",
+  "points": [
+    {
+      "tag": "heat_net",
+      "rw": "r",
+      "label": "累计热量"
+    },
+    {
+      "tag": "heat_flow",
+      "rw": "r",
+      "label": "瞬时热量"
+    },
+    {
+      "tag": "flow_net",
+      "rw": "r",
+      "label": "累计流量"
+    },
+    {
+      "tag": "flow",
+      "rw": "r",
+      "label": "瞬时流量"
+    },
+    {
+      "tag": "temp_return",
+      "rw": "r",
+      "label": "回水温度"
+    },
+    {
+      "tag": "temp_supply",
+      "rw": "r",
+      "label": "供水温度"
+    }
+  ]
+}
