@@ -73,6 +73,7 @@ class Transport(unittest.TestCase):
                 self.client.session(self.sock,0)
         frames=[x.args[0] for x in self.sock.sendall.call_args_list]
         self.assertIn(b"/d3/A",frames[1])
+        self.assertNotIn(b"/d4/A",frames[1])
         self.assertEqual(frames.count(packet(192)),2)
         self.assertIn(packet(64,b"\0\5"),frames)
         self.app.post.assert_any_call(0,self.app.message,"/d/A",{"t":"real"},'{"t":"real"}')

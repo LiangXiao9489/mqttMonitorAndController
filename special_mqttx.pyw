@@ -1,12 +1,12 @@
 import json, os, queue, re, socket, struct, threading, time, tkinter as tk
-import tempfile
+import tempfile, csv
 from collections import deque
 from decimal import Decimal
 from urllib.parse import urlsplit, unquote, quote
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 import zlib
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
 
 BROKER="broker.emqx.io"; PORT=1883
 LOG_LIMIT=1000
@@ -78,13 +78,46 @@ class PacketReader:
             # 保留半包，定期交还控制权给心跳和握手计时器。
             received=True
 
+class MQTTGroup:
+    """每条连接最多 96 个订阅，抓包和业务各用独立的连接。"""
+    def __init__(self,app):
+        self.app=app
+        self.links=[]
+        self.business={}
+        self.capture={}
+
+    def start(self):
+        sns=tuple(dict.fromkeys(d["sn"] for d in self.app.devices))
+        for trace,size,index in ((False,32,self.business),(True,96,self.capture)):
+            for offset in range(0,len(sns) or (0 if trace else 1),size):
+                group=sns[offset:offset+size]
+                link=MQTT(self.app,group,trace)
+                self.links.append(link)
+                index.update(dict.fromkeys(group,link))
+                link.start()
+
+    def reconnect_subscribe(self):
+        for link in self.links:link.close()
+        self.links.clear();self.business.clear();self.capture.clear()
+        self.start()
+
+    def publish(self,sn,prefix,obj):
+        link=self.business.get(sn)
+        if not link:raise RuntimeError("网关不在当前订阅名单中")
+        link.publish(sn,prefix,obj)
+
+
 class MQTT:
-    def __init__(self, app):
+    def __init__(self, app, sns=None, trace=False):
+        self.sns=tuple(d["sn"] for d in app.devices) if sns is None else sns
+        self.trace=trace
+        self.channel="抓包订阅" if trace else "broker"
         self.app=app
         self.sock=None
         self.stop=False
         self.lock=threading.Lock()
         self.generation=0
+        self.trace_denied=set()
 
     def start(self):
         threading.Thread(target=self.run,daemon=True).start()
@@ -99,10 +132,8 @@ class MQTT:
                     finally:
                         with self.lock:self.sock=None
             except Exception as exc:
-                if generation!=self.generation:
-                    self.app.event("broker","设备名单变更，正在重新订阅")
-                    continue
-                self.app.event("broker","连接失败，5 秒后重试: "+str(exc))
+                if self.stop:return
+                self.app.event(self.channel,"连接失败，5 秒后重试: "+str(exc))
                 time.sleep(5)
 
     def session(self,s,generation):
@@ -138,7 +169,8 @@ class MQTT:
             if k!=expected:raise ConnectionError("MQTT 握手应答异常")
             if expected==0x20:
                 if len(d)!=2 or d[1]!=0:raise ConnectionError("Broker 拒绝连接")
-                topics=[f"/{p}/{x['sn']}".encode() for x in self.app.devices for p in ("d","d2","d3")]
+                prefixes=("d4",) if self.trace else ("d","d2","d3")
+                topics=[f"/{p}/{sn}".encode() for sn in self.sns for p in prefixes]
                 if topics:
                     body=b"\x00\x01"+b"".join(struct.pack("!H",len(t))+t+b"\x01" for t in topics)
                     s.sendall(packet(0x82,body))
@@ -147,18 +179,22 @@ class MQTT:
                     continue
             else:
                 if d[:2]!=b"\x00\x01" or len(d)!=2+len(topics) or any(
-                    v>1 and not (i%3==2 and v==128) for i,v in enumerate(d[2:])):
-                    raise ConnectionError("订阅失败，请检查 Topic 权限")
+                    v>1 and not (topics[i].startswith((b"/d3/",b"/d4/")) and v==128) for i,v in enumerate(d[2:])):
+                    failed=[t.decode() for t,v in zip(topics,d[2:]) if v>1]
+                    raise ConnectionError(f"订阅失败，应答 {len(d)-2}/{len(topics)}，拒绝 {len(failed)} 个 {failed[:2]}")
                 denied=d[2:].count(128)
-                self.app.event("broker",f"已订阅 {len(topics)-denied} 个 Topic")
-                if denied:self.app.event("broker",f"{denied} 个 /d3 心跳订阅被拒绝，请检查 Topic 权限")
+                self.app.event(self.channel,f"已订阅 {len(topics)-denied} 个 Topic")
+                refused=[t.decode() for t,v in zip(topics,d[2:]) if v==128]
+                self.trace_denied={t[4:] for t in refused if t.startswith("/d4/")}
+                for topic in refused:self.app.event(self.channel,topic+" 订阅被拒绝，请检查 Topic 权限或订阅数量限制")
             with self.lock:
                 if generation!=self.generation:raise ConnectionError("设备名单已更新")
                 self.sock=s
             expected=None
             next_ping=time.monotonic()+30
-            self.app.event("broker",f"已连接 {BROKER}:{PORT}")
-            if topics:self.app.post(500,lambda:self.app.query_all_gateways() if self.sock is s else None)
+            self.app.event(self.channel,f"已连接 {BROKER}:{PORT}")
+            if topics and not self.trace:
+                self.app.post(500,lambda:self.app.query_all_gateways(self.sns) if self.sock is s else None)
 
     def receive(self,s,k,d):
         qos=(k>>1)&3
@@ -170,6 +206,7 @@ class MQTT:
             with self.lock:s.sendall(packet(0x40,d[pos:pos+2]))
             pos+=2
         raw=d[pos:].decode(errors="replace")
+        if topic.startswith("/d4/") and k&1:return  # 不回放保留的抓包消息
         if topic.startswith("/d3/") and not raw:return  # 清除保留消息
         try:obj=json.loads(raw)
         except (ValueError,RecursionError) as exc:
@@ -180,7 +217,8 @@ class MQTT:
         else:
             self.app.post(0,self.app.message,topic,obj,raw)
 
-    def reconnect_subscribe(self):
+    def close(self):
+        self.stop=True
         with self.lock:
             self.generation+=1
             if self.sock:
@@ -374,16 +412,308 @@ class FirmwareImport(tk.Toplevel):
         super().destroy()
 
 
+TRACE_KEYS=("modbus_trace_enable","modbus_trace_port","modbus_trace_minutes")
+TRACE_PORTS={"both":"U1 + U2","u1":"U1 下行","u2":"U2 上行"}
+TRACE_KINDS={"poll":"轮询","write":"写入","slave":"从站"}
+TRACE_STATUS={"ok":"正常","timeout":"超时","frame_timeout":"帧未结束","crc_error":"CRC 错误",
+              "length_error":"长度错误","addr_error":"地址错误","fc_error":"功能码错误",
+              "exception":"异常应答","param_error":"参数错误","exception_error":"异常码错误",
+              "decode_error":"解码失败","send_error":"发送失败","ignored":"非本机地址",
+              "broadcast":"广播","no_reply":"无应答"}
+
+
+class TraceHistory:
+    """每个 SN 独立缓存。仅统计实际收到的交互，分包中的汇总字段不重复累加。"""
+    def __init__(self):
+        self.rows=deque(maxlen=2000)
+        self.pending={}
+        self.recent=deque(maxlen=128)
+        self.version=0
+        self.clear()
+
+    def clear(self):
+        self.rows.clear();self.pending.clear();self.recent.clear()
+        self.total=self.errors=self.timeouts=self.crc=self.missing=self.dropped=self.invalid=0
+        self.version+=1
+
+    def receive(self,obj):
+        now=time.monotonic()
+        self.expire(now)
+        try:
+            if not isinstance(obj,dict) or obj.get("cmd")!="modbusTrace":raise ValueError
+            kind=obj["kind"]
+            if kind not in TRACE_KINDS or obj["port"]!=("u2" if kind=="slave" else "u1"):raise ValueError
+            seq,part,parts,ts=obj["seq"],obj["part"],obj["parts"],obj["ts"]
+            dropped=obj.get("dropped",0)
+            if any(type(n)!=int or not 0<=n<2**53 for n in (seq,part,parts,ts,dropped)):raise ValueError
+            if not 1<=part<=parts<=12:raise ValueError
+            frames=obj["frames"]
+            if not isinstance(frames,list) or not 1<=len(frames)<=4:raise ValueError
+            rows=[]
+            for frame in frames:
+                if not isinstance(frame,dict) or frame["status"] not in TRACE_STATUS:raise ValueError
+                if any(not isinstance(frame[k],str) or not re.fullmatch(r"(?:[a-fA-F0-9]{2}){0,256}",frame[k]) for k in ("tx","rx")):raise ValueError
+                row={k:frame[k] for k in ("status","rx","tx")}
+                for k in ("ts","tick_ms","ms","dev","fc","addr","qty","err","exception"):
+                    if k in frame:
+                        if type(frame[k])!=int or not 0<=frame[k]<2**53:raise ValueError
+                        row[k]=frame[k]
+                if "tick_ms" not in row or "ms" not in row:raise ValueError
+                row.setdefault("ts",ts)
+                number=obj.get("round","")
+                row.update(kind=kind,port=obj["port"],seq=seq,part=part,parts=parts,
+                           round=number if type(number)==int else "",truncated=frame.get("truncated") is True)
+                rows.append(row)
+            key=(ts,seq,kind)
+            if key in self.recent:return
+            if key not in self.pending and len(self.pending)>=32:self.finish(next(iter(self.pending)))
+            batch=self.pending.setdefault(key,(now,parts,dropped,{}))
+            if batch[1:3]!=(parts,dropped):raise ValueError
+            batch[3].setdefault(part,rows)
+            if len(batch[3])==parts:self.finish(key)
+        except (ValueError,TypeError,KeyError):
+            self.invalid+=1;self.version+=1
+
+    def expire(self,now):
+        for key,batch in list(self.pending.items()):
+            if now-batch[0]>=3:self.finish(key)
+
+    def finish(self,key):
+        _,parts,dropped,chunks=self.pending.pop(key)
+        self.recent.append(key)
+        self.missing+=parts-len(chunks)
+        self.dropped+=dropped
+        for part in sorted(chunks):
+            for row in chunks[part]:
+                status=row["status"]
+                row["error"]=status not in ("ok","ignored","broadcast") or row["truncated"]
+                row["incomplete"]=parts!=len(chunks)
+                self.total+=1
+                self.errors+=row["error"]
+                self.timeouts+=status in ("timeout","frame_timeout")
+                self.crc+=status=="crc_error"
+                self.rows.append(row)
+        self.version+=1
+
+
+def trace_lines(row):
+    t=row["ts"]
+    stamp=time.strftime("%m-%d %H:%M:%S",time.localtime(t)) if 1600000000<=t<4102444800 else "未校时"
+    label=TRACE_KINDS[row["kind"]]+(f' #{row["round"]}' if row["round"]!="" else "")
+    status=TRACE_STATUS[row["status"]]
+    if "exception" in row:status+=f' 0x{row["exception"]:02X}'
+    if "err" in row:status+=f'  解析码 0x{row["err"]:02X}'
+    if row["truncated"]:status+="  帧已截断"
+    if row["incomplete"]:status+="  批次缺包"
+    yield ("error" if row["error"] else "meta",
+           f'{stamp}  +{row["tick_ms"]}ms   {row["port"].upper()} {label}   从站 {row.get("dev","—")}   '
+           f'FC {format(row["fc"],"02X") if "fc" in row else "—"}   地址 {row.get("addr","—")} × {row.get("qty","—")}   '
+           f'{row["ms"]}ms   {status}\n')
+    for side in (("tx","rx") if row["port"]=="u1" else ("rx","tx")):
+        if row[side]:
+            yield side,"    "+side.upper()+"  "+bytes.fromhex(row[side]).hex(" ").upper()+"\n"
+
+
+def export_trace(path,sn,rows,csv_mode):
+    with open(path,"w",encoding="utf-8-sig",newline="") as out:
+        if csv_mode:
+            keys="port kind round seq part parts ts tick_ms ms dev fc addr qty status err exception truncated incomplete tx rx".split()
+            writer=csv.writer(out)
+            writer.writerow(["SN",*keys])
+            for row in rows:writer.writerow([sn,*[row.get(k,"") for k in keys]])
+        else:
+            out.write("Modbus RTU    SN "+sn+"\n")
+            for row in rows:
+                for _,line in trace_lines(row):out.write(line)
+                out.write("\n")
+
+
+class TraceWindow(tk.Toplevel):
+    def __init__(self,app,target,history):
+        super().__init__(app.root)
+        self.app,self.target,self.history=app,target,history
+        d,self.sn=target
+        self.title(f'Modbus 远程抓包  ·  {d["name"]}  ·  {self.sn}')
+        self.geometry("1140x730");self.minsize(960,510)
+        self.configure(bg="#091522",padx=16,pady=14)
+        self.rendered=-1;self.last_config=None;self.timer=None
+        self.paused=False
+        self.port=tk.StringVar(self,TRACE_PORTS["both"])
+        self.view_port=tk.StringVar(self,"全部")
+        self.minutes=tk.StringVar(self,"10")
+        self.filters={k:tk.BooleanVar(self,k!="errors") for k in ("tx","rx","errors","follow")}
+
+        def bar():
+            frame=tk.Frame(self,bg="#091522")
+            frame.pack(fill="x",pady=(0,8))
+            return frame
+        def label(parent,text,color="#abc4db",size=10):
+            w=tk.Label(parent,text=text,fg=color,bg=parent["bg"],font=("Microsoft YaHei UI",size))
+            w.pack(side="left",padx=(0,8))
+            return w
+        def button(parent,text,command,color="#24405b"):
+            w=tk.Button(parent,text=text,command=command,bg=color,fg="white",relief="flat",
+                        activebackground="#345675",activeforeground="white",padx=12,pady=5)
+            w.pack(side="left",padx=(0,6))
+            return w
+
+        top=bar()
+        self.state_label=tk.Label(top,bg=top["bg"],font=("Microsoft YaHei UI",11,"bold"))
+        self.state_label.pack(side="right")
+        label(top,"Modbus RTU","#54d6ff",14)
+        label(top,self.sn,"#e7f0fb",12)
+        label(top,d["name"][:24])
+        controls=bar()
+        label(controls,"采集串口")
+        ttk.Combobox(controls,textvariable=self.port,values=list(TRACE_PORTS.values()),state="readonly",width=11).pack(side="left",padx=(0,16))
+        label(controls,"时长（分钟）")
+        ttk.Spinbox(controls,from_=1,to=60,width=5,textvariable=self.minutes).pack(side="left",padx=(0,18))
+        self.start_button=button(controls,"开始抓包",lambda:self.control(True),"#167765")
+        self.stop_button=button(controls,"停止抓包",lambda:self.control(False),"#863749")
+        self.read_button=button(controls,"读取状态",self.query)
+        self.note=label(bar(),"")
+        tools=bar()
+        picker=ttk.Combobox(tools,textvariable=self.view_port,values=("全部","U1","U2"),state="readonly",width=5)
+        picker.pack(side="left",padx=(0,6))
+        picker.bind("<<ComboboxSelected>>",lambda _:self.invalidate())
+        for key,title,color in (("tx","TX 发送","#6ebdff"),("rx","RX 接收","#58dfac"),
+                                ("errors","仅异常","#ff8991"),("follow","自动滚动","#d6e4f0")):
+            tk.Checkbutton(tools,text=title,variable=self.filters[key],command=self.invalidate,
+                           bg=tools["bg"],fg=color,selectcolor="#112a40",activebackground=tools["bg"],
+                           activeforeground=color).pack(side="left",padx=(0,8))
+        self.pause_button=button(tools,"暂停显示",self.pause)
+        button(tools,"清空",self.clear)
+        button(tools,"导出 TXT",lambda:self.export(False))
+        button(tools,"导出 CSV",lambda:self.export(True))
+        self.summary=tk.Label(self,bg=self["bg"],fg="#e7f0fb",anchor="w",font=("Microsoft YaHei UI",10))
+        self.summary.pack(side="bottom",fill="x",pady=(8,0))
+        tk.Label(self,text="网关视角  ·  +ms 为开机计时  ·  按批次到达顺序显示最近 300 条  ·  导出最近 2000 条完整记录  ·  关闭窗口后网关仍按时限抓包",
+                 anchor="w",fg="#90adc6",bg=self["bg"]).pack(side="bottom",fill="x",pady=(8,0))
+        panel=tk.Frame(self,bg="#102238");panel.pack(fill="both",expand=True)
+        self.log=tk.Text(panel,bg=panel["bg"],fg="white",font=("Consolas",11),wrap="char",
+                         state="disabled",relief="flat",padx=12,pady=8,selectbackground="#285880")
+        scroll=ttk.Scrollbar(panel,command=self.log.yview)
+        scroll.pack(side="right",fill="y")
+        self.log.configure(yscrollcommand=scroll.set)
+        self.log.pack(side="left",fill="both",expand=True)
+        for tag,color in (("tx","#6ebdff"),("rx","#58dfac"),("meta","#cedceb"),("error","#ff7b89")):
+            self.log.tag_configure(tag,foreground=color,spacing1=7 if tag in ("meta","error") else 1)
+        self.refresh()
+
+    def destroy(self):
+        if self.timer:self.after_cancel(self.timer)
+        self.app.trace_windows.pop(self.sn,None)
+        super().destroy()
+
+    def notice(self,text,error=False):
+        self.note.configure(text=text,fg="#ff8991" if error else "#7cd7be")
+
+    def query(self):
+        if self.app.valid_target(self.target):
+            self.send("call",{"ts":list(TRACE_KEYS)},"trace_read","读取抓包状态")
+
+    def control(self,start):
+        if not self.app.valid_target(self.target):return
+        values={"modbus_trace_enable":int(start)}
+        if start:
+            if not re.fullmatch(r"[1-9]|[1-5][0-9]|60",self.minutes.get()):
+                return self.notice("抓包时长应为 1～60 的整数分钟",True)
+            values["modbus_trace_minutes"]=int(self.minutes.get())
+            values["modbus_trace_port"]=next(k for k,v in TRACE_PORTS.items() if v==self.port.get())
+        self.send("set",values,"trace_set","开启抓包" if start else "停止抓包")
+
+    def send(self,cmd,values,kind,label):
+        if self.busy():return
+        try:self.app.send_request(self.sn,"s2",cmd,values,kind,label)
+        except Exception as exc:return self.notice(str(exc),True)
+        self.notice(label+"，等待网关确认…")
+
+    def busy(self):
+        return any(r["sn"]==self.sn and r["kind"] in ("trace_read","trace_set") for r in self.app.pending.values())
+
+    def invalidate(self):
+        self.rendered=-1
+
+    def pause(self):
+        self.paused=not self.paused
+        self.pause_button.configure(text="继续显示" if self.paused else "暂停显示")
+        self.invalidate()
+
+    def clear(self):
+        self.history.clear()
+        self.render()
+
+    def export(self,csv_mode):
+        rows=list(self.history.rows)
+        if not rows:return self.notice("暂无可导出的交互记录",True)
+        ext=".csv" if csv_mode else ".txt"
+        path=filedialog.asksaveasfilename(parent=self,defaultextension=ext,
+                initialfile=f'{self.sn}_{time.strftime("%Y%m%d_%H%M%S")}{ext}',
+                filetypes=[("CSV" if csv_mode else "文本","*"+ext)])
+        if not path:return
+        try:export_trace(path,self.sn,rows,csv_mode)
+        except OSError as exc:return self.notice(str(exc),True)
+        self.notice(f"已导出 {len(rows)} 条交互记录  ·  {path}")
+
+    def render(self):
+        h=self.history
+        before=self.log.yview()[0]
+        self.log.configure(state="normal");self.log.delete("1.0","end")
+        flags={k:v.get() for k,v in self.filters.items()}
+        port=self.view_port.get().lower()
+        rows=[row for row in h.rows if port in ("全部",row["port"]) and (not flags["errors"] or row["error"])]
+        chunks=[]
+        for row in rows[-300:]:
+            for tag,line in trace_lines(row):
+                if flags.get(tag,True):chunks.extend((line,tag))
+        if chunks:self.log.insert("end",*chunks)
+        else:self.log.insert("end","暂无符合条件的记录" if h.total else "等待 Modbus 交互…","meta")
+        self.log.configure(state="disabled")
+        self.log.yview_moveto(1 if flags["follow"] else before)
+        self.rendered=h.version
+
+    def refresh(self):
+        d=self.target[0]
+        enabled,port,minutes=(str(d.get(k,"")) for k in TRACE_KEYS)
+        if (port,minutes)!=self.last_config:
+            if port in TRACE_PORTS:self.port.set(TRACE_PORTS[port])
+            if minutes.isdecimal() and len(minutes)<=2 and 1<=int(minutes)<=60:self.minutes.set(minutes)
+            self.last_config=(port,minutes)
+        main=self.app.mqtt.business.get(self.sn)
+        capture=self.app.mqtt.capture.get(self.sn)
+        denied=capture and self.sn in capture.trace_denied
+        if not main or not main.sock:state,color="MQTT 未连接","#ffc857"
+        elif not capture or not capture.sock:state,color="抓包通道未连接","#ffc857"
+        elif denied:state,color="/d4 订阅被拒绝","#ff8991"
+        elif not d.get("online"):state,color="网关离线","#ffc857"
+        elif enabled=="1":state,color=f"● 抓包中   {TRACE_PORTS.get(port,'')}   {minutes} 分钟","#58dfac"
+        elif enabled=="0" and port in TRACE_PORTS:state,color="已停止","#abc4db"
+        else:state,color="状态未知","#ffc857"
+        self.state_label.configure(text=state,fg=color)
+        busy=self.busy()
+        for button in (self.start_button,self.stop_button,self.read_button):
+            disabled=busy or (button==self.start_button and (denied or not capture or not capture.sock))
+            button.configure(state="disabled" if disabled else "normal")
+        self.start_button.configure(text="重新计时" if enabled=="1" else "开始抓包")
+        h=self.history
+        h.expire(time.monotonic())
+        self.summary.configure(text=f"累计 {h.total} 次    异常 {h.errors}    超时 {h.timeouts}    CRC 错误 {h.crc}    "
+                              f"网关丢帧 {h.dropped}    缺失分包 {h.missing}    无效消息 {h.invalid}    缓存 {len(h.rows)}")
+        if not self.paused and self.rendered!=h.version:self.render()
+        self.timer=self.after(300,self.refresh)
+
+
 class App:
     def __init__(self,root):
         self.root=root; root.title("MQTTX Control Room"); root.geometry("1641x1100"); root.minsize(980,650)
         self.seen_timer=None; self.devices=self.load(); self.ota_profile=self.load_ota_profile(); self.selected=0; self.selected_dev=None; self.vars={}; self.point_tables=self.load_point_tables()
         self.style=ttk.Style(); self.style.theme_use("clam"); self.style.configure("Treeview",rowheight=34,background="#102238",foreground="#e9f2fb",fieldbackground="#102238"); self.style.configure("TButton",padding=8)
         self.ui_queue=queue.Queue()
+        self.traces={}; self.trace_windows={}
         self.point_widgets={}
         self.point_layout=None
         self.root.after(20,self.drain_ui)
-        self.build(); self.mqtt=MQTT(self); self.mqtt.start()
+        self.build(); self.mqtt=MQTTGroup(self); self.mqtt.start()
         self.root.after(5000,self.check_online)
     def load(self):
         try:
@@ -586,6 +916,9 @@ class App:
             button=tk.Button(self.gateway_toolbar,text=label,command=command,bg=color,
                              fg="white",font=("Microsoft YaHei UI",10),relief="flat",padx=2,pady=7)
             button.grid(row=0,column=column,sticky="nsew")
+        tk.Button(self.gateway_toolbar,text="Modbus 远程抓包",command=self.open_trace,
+                  bg="#155777",fg="#e4f7ff",font=("Microsoft YaHei UI",10),relief="flat",pady=4
+                  ).grid(row=1,column=0,columnspan=2*len(actions)-1,sticky="ew",pady=(6,0))
         self.info=tk.Frame(right,bg=panel_style["bg"])
         self.info_canvas=tk.Canvas(self.info,bg=panel_style["bg"],highlightthickness=0)
         scroller=ttk.Scrollbar(self.info,orient="vertical",command=self.info_canvas.yview)
@@ -616,7 +949,8 @@ class App:
             ("基本信息",[("型号","model"),("固件版本","fw"),("IP 地址","ip"),("IMEI","imei"),("ICCID","iccid")]),
             ("运行状态",[("信号质量 CSQ","csq"),("运行时间（秒）","uptime_s"),("需要重启","sys_need_reboot"),("最近一次错误","sys_last_error")]),
             ("U1 下行串口",[("波特率","u1_baudrate"),("数据位","u1_databits"),("校验位","u1_parity"),("停止位","u1_stopbits")]),
-            ("U2 上行串口",[("波特率","u2_baudrate"),("数据位","u2_databits"),("校验位","u2_parity"),("停止位","u2_stopbits")]),
+            ("U2 上行串口",[("波特率","u2_baudrate"),("数据位","u2_databits"),("校验位","u2_parity"),("停止位","u2_stopbits"),
+                            ("u2回复延时(ms)","u2_reply_delay_ms")]),
             ("协议转换 / 站点配置",[("当前点表","point_table_id"),("网关对上位机地址","up_slave_addr"),("同类设备序号","meter_index")]),
             ("上报策略",[("上报间隔（分钟）","upload_interval_min"),("变化检测（秒）","change_check_sec"),("定时上报","report_real_enable"),("变化上报","report_change_enable"),("写穿透","write_through_en")])]
         self.config_groups=groups[2:]
@@ -644,14 +978,15 @@ class App:
                 self.fields[key]=value
                 if key in ("local_sample_ms","mqtt_do_en","write_through_en"):
                     self.ehv_rows[key]=(card,row,card.grid_slaves(row=row))
-        self.gateway_keys=tuple(self.fields)
+        self.gateway_keys=tuple(self.fields)+TRACE_KEYS
         self.gateway_editor=tk.Frame(right,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1)
         self.gateway_entries={}
         editor_groups=[
             ("上报策略",[("upload_interval_min","上报间隔"),("change_check_sec","变化检测"),("report_real_enable","定时上报"),("report_change_enable","变化上报"),("write_through_en","写穿透")]),
             ("协议转换 / 站点配置",[("point_table_id","点表编号"),("up_slave_addr","网关对上位机地址"),("meter_index","同类设备序号")]),
             ("U1 下行参数",[("u1_baudrate","波特率"),("u1_databits","数据位"),("u1_stopbits","停止位"),("u1_parity","校验")]),
-            ("U2 上行参数",[("u2_baudrate","波特率"),("u2_databits","数据位"),("u2_stopbits","停止位"),("u2_parity","校验")])]
+            ("U2 上行参数",[("u2_baudrate","波特率"),("u2_databits","数据位"),("u2_stopbits","停止位"),("u2_parity","校验"),
+                            ("u2_reply_delay_ms","u2回复延时(ms)")])]
         self.gateway_editor.grid_columnconfigure(0,weight=1);self.gateway_editor.grid_columnconfigure(1,weight=1)
         for gi,(group,items) in enumerate(editor_groups):
             section=tk.LabelFrame(self.gateway_editor,text=group,fg="#54d6ff",bg="#10243a",bd=1,highlightbackground="#1d3853",highlightthickness=1,padx=4,pady=2)
@@ -841,6 +1176,8 @@ class App:
         if self.selected_dev is None:
             self.title.configure(text="网关 · "+d.get("name","设备"))
             detail = d.get("project","未分组")+" · 网关自身参数"
+            if str(d.get("modbus_trace_enable"))=="1":
+                detail+="  ·  抓包中 "+TRACE_PORTS.get(str(d.get("modbus_trace_port")),"")
             if number is not None and number not in self.point_tables:
                 detail += f"  ·  点表 {number} 未安装，使用通用只读模式"
             elif d.get("online") and number is None and str(d.get("point_table_id") or "") not in ("", "9999"):
@@ -975,6 +1312,20 @@ class App:
                 return messagebox.showwarning("参数错误","请输入 0～65535 的寄存器整数，单位为 0.01 Hz。")
         try:self.send_request(sn,"s","set",{tag:value},"device_write",tag)
         except Exception as e:messagebox.showerror("写入失败",str(e))
+    def open_trace(self):
+        target=self.current_target()
+        if not target:return
+        d,sn=target
+        if sn in self.trace_windows:
+            win=self.trace_windows[sn]
+            win.deiconify();win.lift()
+            return
+        self.trace_windows[sn]=TraceWindow(self,target,self.traces.setdefault(sn,TraceHistory()))
+        self.trace_windows[sn].query()
+
+    def trace_notice(self,sn,text,error=False):
+        if sn in self.trace_windows:self.trace_windows[sn].notice(text,error)
+
     def current_target(self):
         if self.selected_dev is None:
             return next(((d,d["sn"]) for d in self.devices if d["sn"]==self.selected_sn),None)
@@ -1041,7 +1392,7 @@ class App:
             return text.upper()
         ranges={"upload_interval_min":(1,60),"change_check_sec":(1,60),"local_sample_ms":(100,10000),
                 "point_table_id":(2,99),"up_slave_addr":(1,247),"meter_index":(1,32),
-                "baudrate":(1200,115200),"databits":(5,8),"stopbits":(1,2)}
+                "baudrate":(1200,115200),"databits":(5,8),"stopbits":(1,2),"reply_delay_ms":(0,2000)}
         low,high=ranges[re.sub(r"^u[12]_","",tag)]
         if tag=="point_table_id" and text=="9999":return text
         if not re.fullmatch("[0-9]{1,10}",text) or not low<=int(text)<=high:
@@ -1316,7 +1667,7 @@ class App:
         key=sn if prefix=="s2" else MQTT_DEVICE_ID
         expected={"call":("callack",),"set":("setack",),
                   "ota":("otaDownloadAck","otaVerifyAck")}[command]
-        if command=="call" and kind!="error_read":
+        if command=="call" and kind not in ("error_read","trace_read"):
             for old,req in list(self.pending.items()):
                 if req["sn"]==sn and req["channel"]==channel and req["kind"] in ("startup","gateway_read","device_read"):
                     if kind=="startup" and req["kind"]=="gateway_read":return
@@ -1324,6 +1675,7 @@ class App:
         delay=20000 if command=="ota" else 10000
         timer=self.root.after(delay,self.request_timeout,mid)
         self.pending[mid]=dict(sn=sn,channel=channel,expected=expected,kind=kind,label=label,timer=timer)
+        if kind=="trace_set":self.pending[mid]["values"]=dict(values)
         try:
             self.mqtt.publish(sn,prefix,{"t":command,"d":{key:dict(values,mid=int(mid))}})
         except Exception:
@@ -1341,6 +1693,10 @@ class App:
             return
         if kind=="startup":return
         text=f"{req['label']}超时（10 秒无应答）"
+        if kind in ("trace_set","trace_read"):
+            self.trace_notice(sn,text,True)
+            self.event("timeout",sn+" "+text)
+            return
         if kind in ("gateway_read","gateway_write","action"):
             self.set_gateway_status(sn,text,"#ff6b7a")
         self.event("timeout",sn+" "+text)
@@ -1388,6 +1744,12 @@ class App:
 
     def message(self,topic,obj,raw):
         parts = topic.split("/")
+        if len(parts)==3 and parts[:2]==["","d4"]:
+            sn=parts[2]
+            if any(d["sn"]==sn for d in self.devices):
+                history=self.traces.setdefault(sn,TraceHistory())
+                history.receive(obj)
+            return
         if len(parts) != 3 or parts[0] or parts[1] not in ("d", "d2"):
             return
         sn = parts[2]
@@ -1412,7 +1774,7 @@ class App:
                     return
                 if ack!="callack":
                     result=body.get("r")
-                    if not isinstance(result,dict) or ("fail" not in result and result.get("success")!="all"):
+                    if not isinstance(result,dict) or ("fail" not in result and "not_found" not in result and result.get("success")!="all"):
                         self.event(topic,raw)
                         return
                 if req["kind"]!="ota":
@@ -1442,7 +1804,13 @@ class App:
                 if str(self.ota_mid)==mid and self.ota_sn==sn:
                     self.ota_reply(ack,result)
             elif ack=="setack":
-                success="fail" not in result and result.get("success")=="all"
+                success="fail" not in result and "not_found" not in result and result.get("success")=="all"
+                if req["kind"]=="trace_set":
+                    if success:
+                        d.update({k:str(v) for k,v in req["values"].items()})
+                        self.trace_notice(sn,req["label"]+"已确认")
+                    else:
+                        self.trace_notice(sn,"抓包设置失败，请检查固件版本和参数 "+str(result),True)
                 label="网关参数写入" if req["kind"]=="gateway_write" else req["label"]+"指令"
                 if success:self.set_gateway_status(sn,label+"已确认","#4fe0a2")
                 else:
@@ -1456,6 +1824,11 @@ class App:
             for tag,item in body.items():
                 if tag in self.gateway_keys and isinstance(item,dict) and "v" in item:
                     d[tag]=item["v"]
+            if ack=="change" and "modbus_trace_enable" in body:
+                self.trace_notice(sn,"网关已开启抓包" if str(d.get("modbus_trace_enable"))=="1" else "网关已停止抓包")
+            if ack=="callack" and req and req["kind"]=="trace_read":
+                supported=all(k in body for k in TRACE_KEYS) and d.get("modbus_trace_port") in ("u1","u2","both")
+                self.trace_notice(sn,"已读取网关抓包配置" if supported else "网关未返回有效抓包参数，请检查固件版本",not supported)
             new_table=str(d.get("point_table_id", ""))
             if old_table and new_table and old_table!=new_table:
                 for attached in d.get("attached",{}).values():attached["points"]={}
@@ -1474,6 +1847,8 @@ class App:
         self.select()
 
     def forget_gateway(self, sn):
+        if sn in self.trace_windows:self.trace_windows[sn].destroy()
+        self.traces.pop(sn,None)
         self.gateway_messages.pop(sn, None)
         for mid,req in list(self.pending.items()):
             if req["sn"]==sn:
@@ -1683,8 +2058,9 @@ class App:
     def query_last_error(self,sn):
         try:self.send_request(sn,"s2","call",{"ts":["sys_last_error"]},"error_read","读取最近一次错误")
         except Exception as e:self.event("read","读取 sys_last_error 失败："+str(e))
-    def query_all_gateways(self):
+    def query_all_gateways(self,sns=None):
         for d in self.devices:
+            if sns is not None and d["sn"] not in sns:continue
             try:self.send_request(d["sn"],"s2","call",{"ts":[]},"startup","启动查询")
             except Exception as exc:self.event("read",d["sn"]+" 启动查询失败："+str(exc))
     def call_device(self):

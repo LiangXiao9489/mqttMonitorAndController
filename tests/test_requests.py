@@ -326,6 +326,23 @@ class RequestTests(unittest.TestCase):
         a.open_gateway_config()
         self.assertTrue(a.config_entries["point_table_id"].instate(["disabled"]))
 
+    def test_u2_reply_delay(self):
+        a=self.a
+        tag="u2_reply_delay_ms"
+        self.reply("123456789","callack",u2_reply_delay_ms={"v":0})
+        self.assertEqual(a.fields[tag]["text"],"0")
+        a.open_gateway_config()
+        entry=a.config_entries[tag]
+        self.assertEqual(entry.get(),"0")
+        entry.delete(0,"end")
+        entry.insert(0,"200")
+        a.write_gateway()
+        body=a.mqtt.publish.call_args.args[2]["d"]["0"]
+        self.assertEqual(body,dict(u2_reply_delay_ms="200",mid=body["mid"]))
+        self.assertEqual(a.config_value(tag,"2000"),"2000")
+        for raw in ("-1","2001","0.5",""):
+            with self.assertRaises(ValueError):a.config_value(tag,raw)
+
     def test_partial_config(self):
         a=self.a
         d=a.devices[0]
