@@ -1,7 +1,7 @@
 {
   "table_id": 8,
-  "name": "安科瑞电表",
-  "version": "EPM_acrel_1.1.0",
+  "name": "安科瑞 DTSD1352/KC",
+  "version": "EPM_acrel_2.0.0",
   "points": [
     {
       "tag": "energy_forward_raw",
@@ -27,6 +27,36 @@
       "tag": "power_active_total",
       "rw": "r",
       "label": "总有功功率"
+    },
+    {
+      "tag": "voltage_a",
+      "rw": "r",
+      "label": "A 相电压"
+    },
+    {
+      "tag": "current_a",
+      "rw": "r",
+      "label": "A 相电流"
+    },
+    {
+      "tag": "power_active_a",
+      "rw": "r",
+      "label": "A 相有功功率"
+    },
+    {
+      "tag": "power_active_b",
+      "rw": "r",
+      "label": "B 相有功功率"
+    },
+    {
+      "tag": "power_active_c",
+      "rw": "r",
+      "label": "C 相有功功率"
+    },
+    {
+      "tag": "frequency",
+      "rw": "r",
+      "label": "电网频率"
     }
   ]
 }
