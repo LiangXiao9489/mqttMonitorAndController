@@ -1,12 +1,13 @@
 {
   "table_id": 8,
   "name": "安科瑞 DTSD1352/KC",
-  "version": "EPM_acrel_2.0.0",
+  "version": "EPM_acrel_2.1.0",
   "points": [
     {
       "tag": "energy_forward_raw",
       "rw": "r",
-      "label": "原始电量"
+      "label": "原始电量",
+      "unit": "kWh"
     },
     {
       "tag": "pt_ratio",
@@ -21,42 +22,50 @@
     {
       "tag": "energy_forward_active",
       "rw": "r",
-      "label": "正向有功电能"
+      "label": "正向有功电能",
+      "unit": "kWh"
     },
     {
       "tag": "power_active_total",
       "rw": "r",
-      "label": "总有功功率"
+      "label": "总有功功率",
+      "unit": "kW"
     },
     {
       "tag": "voltage_a",
       "rw": "r",
-      "label": "A 相电压"
+      "label": "A 相电压",
+      "unit": "V"
     },
     {
       "tag": "current_a",
       "rw": "r",
-      "label": "A 相电流"
+      "label": "A 相电流",
+      "unit": "A"
     },
     {
       "tag": "power_active_a",
       "rw": "r",
-      "label": "A 相有功功率"
+      "label": "A 相有功功率",
+      "unit": "kW"
     },
     {
       "tag": "power_active_b",
       "rw": "r",
-      "label": "B 相有功功率"
+      "label": "B 相有功功率",
+      "unit": "kW"
     },
     {
       "tag": "power_active_c",
       "rw": "r",
-      "label": "C 相有功功率"
+      "label": "C 相有功功率",
+      "unit": "kW"
     },
     {
       "tag": "frequency",
       "rw": "r",
-      "label": "电网频率"
+      "label": "电网频率",
+      "unit": "Hz"
     }
   ]
 }

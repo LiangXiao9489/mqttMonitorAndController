@@ -88,7 +88,10 @@ def export(source, number, old):
         elif not label or label==tag:
             comment = lines[p["id"].first_token.line-1].partition("--")[2]
             label = comment.split("|")[0].strip() or tag
-        points.append(dict(tag=tag,rw=rw,label=label))
+        point=dict(tag=tag,rw=rw,label=label)
+        if "mqtt_unit" in p:
+            point["unit"]=string(p["mqtt_unit"])
+        points.append(point)
     for point in points:
         key = point["tag"]
         chain = set()

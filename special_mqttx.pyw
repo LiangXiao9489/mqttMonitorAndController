@@ -1256,6 +1256,8 @@ class App:
         if fallback and not order:
             tk.Label(self.points_frame, text="等待设备上报，也可以点击下方“读取设备全量”。",
                      fg="#89a0b8", bg="#07111f").pack(anchor="w", pady=8)
+        units={p["tag"]:p["unit"] for p in self.table_metadata.get(table_id,{}).get("points",[])
+               if isinstance(p.get("unit"),str) and p["unit"]}
         has_writes=any(rw in ("rw","w") for _,rw,_ in order)
         for tag,rw,label in order:
             unpolled=rw=="w" and tag in self.table_metadata[table_id].get("unpolled",[])
@@ -1264,7 +1266,10 @@ class App:
             tk.Label(card,text=tag if fallback else f"{label}（{tag}）",fg="#e7f0fb",bg="#10243a",font=("Segoe UI",10,"bold"),anchor="w").grid(row=0,column=0,sticky="ew",padx=(10,4),pady=12)
             tk.Label(card,text="值",fg="#89a0b8",bg="#10243a").grid(row=0,column=1)
             val=tk.Label(card,fg="#e7f0fb",bg="#10243a",font=("Segoe UI",12,"bold"),width=11,anchor="w")
-            val.grid(row=0,column=2)
+            val.point_unit=units.get(tag,"")
+            if val.point_unit:val.configure(width=0)
+            card.columnconfigure(2,minsize=118 if units else 0)
+            val.grid(row=0,column=2,sticky="w",padx=(0,5))
             quality=tk.Label(card,fg="#54d6ff",bg="#10243a",width=5,anchor="w")
             quality.grid(row=0,column=3)
             ent=None
@@ -1287,7 +1292,10 @@ class App:
         for tag,(val,quality,_,entry,unpolled) in self.point_widgets.items():
             item={} if unpolled else points.get(tag,{})
             if not isinstance(item,dict):item={"v":item}
-            self.update_label(val,display_point_value(item.get("v","—")))
+            text=display_point_value(item.get("v","—"))
+            if val.point_unit and text not in ("—","", "None"):
+                text+=" "+val.point_unit
+            self.update_label(val,text)
             self.update_label(quality,"q="+str(item.get("q","—")))
             if entry is None or unpolled:continue
             value=str(item.get("v",""))

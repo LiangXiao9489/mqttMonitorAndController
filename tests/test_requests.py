@@ -130,11 +130,13 @@ class RequestTests(unittest.TestCase):
         self.reply("123456789","callack",point_table_id={"v":"8"})
         a.tree.selection_set("d:0:1")
         a.select()
-        values=dict(energy_forward_raw="58.66",pt_ratio="1",ct_ratio="1",energy_forward_active="5866",
+        values=dict(energy_forward_raw="58.66",pt_ratio="1",ct_ratio="1",energy_forward_active="58.66",
                     power_active_total="12.619",voltage_a="231.4",current_a="21.56",
                     power_active_a="4.303",power_active_b="4.13",power_active_c="4.185",frequency="50.03")
         a.message("/d/0",{"t":"real","d":{"1":{k:{"v":v} for k,v in values.items()}}},"test")
         self.assertEqual(list(a.point_widgets),list(values))
+        units=("kWh","","","kWh","kW","V","A","kW","kW","kW","Hz")
+        values={k:(v+" "+unit).strip() for (k,v),unit in zip(values.items(),units)}
         for tag,widgets in a.point_widgets.items():
             self.assertIsNone(widgets[3])
             self.assertEqual(widgets[0]["text"],values[tag])
