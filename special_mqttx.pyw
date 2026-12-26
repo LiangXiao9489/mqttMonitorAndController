@@ -899,7 +899,7 @@ class App:
         self.split.add(right,stretch="always");self.split.add(raw_panel,stretch="never",width=RAW_PANEL_WIDTH)
         self.split.bind("<Configure>",self.resize_raw_panel)
         self.root.after(200,self.resize_raw_panel)
-        self.title=tk.Label(right,text="请选择项目或网关",fg="#e7f0fb",bg=panel_style["bg"],font=("Segoe UI",18,"bold"));self.title.pack(anchor="w")
+        self.title=tk.Label(right,text="请选择地点或网关",fg="#e7f0fb",bg=panel_style["bg"],font=("Segoe UI",18,"bold"));self.title.pack(anchor="w")
         self.meta=tk.Label(right,text="",fg="#89a0b8",bg=panel_style["bg"]);self.meta.pack(anchor="w",pady=(4,16))
         self.gateway_toolbar=tk.Frame(right,bg=panel_style["bg"])
         actions=(
@@ -951,7 +951,7 @@ class App:
             ("U1 下行串口",[("波特率","u1_baudrate"),("数据位","u1_databits"),("校验位","u1_parity"),("停止位","u1_stopbits")]),
             ("U2 上行串口",[("波特率","u2_baudrate"),("数据位","u2_databits"),("校验位","u2_parity"),("停止位","u2_stopbits"),
                             ("u2回复延时(ms)","u2_reply_delay_ms")]),
-            ("协议转换 / 站点配置",[("当前点表","point_table_id"),("网关对上位机地址","up_slave_addr"),("同类设备序号","meter_index")]),
+            ("协议转换 / 站点配置",[("当前点表","point_table_id"),("网关对上位机地址","up_slave_addr"),("同类设备序号","meter_index"),("所属项目 ID","project_id")]),
             ("上报策略",[("上报间隔（分钟）","upload_interval_min"),("变化检测（秒）","change_check_sec"),("定时上报","report_real_enable"),("变化上报","report_change_enable"),("写穿透","write_through_en")])]
         self.config_groups=groups[2:]
         self.ehv_groups=self.config_groups[:2]+[
@@ -1154,8 +1154,8 @@ class App:
         if not s:return
         if s[0].startswith("p:"):
             self.selected_sn=self.selected_dev=None
-            self.title.configure(text="项目 · "+s[0][2:])
-            self.meta.configure(text="请选择该项目下的网关")
+            self.title.configure(text="地点 · "+s[0][2:])
+            self.meta.configure(text="请选择该地点下的网关")
             self.gateway_status.configure(text="")
             for widget in (self.info,self.points_title,self.points_area,self.control_bar,self.gateway_toolbar):
                 widget.pack_forget()
@@ -1202,6 +1202,8 @@ class App:
                 color="#e7f0fb"
                 if not d.get("online") or tag not in d:
                     value,color="—","#89a0b8"
+                elif tag=="project_id" and value=="needSetProjectId":
+                    value,color="未配置","#ffc562"
                 elif tag=="sys_need_reboot":
                     reboot=value.lower() in ("1","true")
                     value,color=("需要重启","#ff6b7a") if reboot else ("不需要","#4fe0a2")
@@ -1395,6 +1397,10 @@ class App:
             value=self.normalize_value(text)
             if value not in ("0","1"):raise ValueError("请输入 0、1、true 或 false")
             return value
+        if tag=="project_id":
+            if not isinstance(raw,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}",raw):
+                raise ValueError("请输入 1 至 64 位英文字母、数字、短横线或下划线")
+            return raw
         if tag.endswith("_parity"):
             if text.upper() not in ("N","E","O"):raise ValueError("校验位应为 N、E 或 O")
             return text.upper()
@@ -1419,10 +1425,13 @@ class App:
         d,sn=self.config_target
         values={}
         for tag,entry in entries.items():
+            if tag=="project_id" and (tag not in d or entry["state"]=="disabled"):continue
             original=self.config_original[tag]
             raw=entry.get()
             if tag=="point_table_id":raw=self.table_choices[raw]
-            if self.config_comparison(tag,raw)==original:continue
+            if tag=="project_id":
+                if raw==original:continue
+            elif self.config_comparison(tag,raw)==original:continue
             try:value=self.config_value(tag,raw)
             except ValueError as exc:
                 entry.focus_set()
@@ -1436,6 +1445,11 @@ class App:
             values[tag]=value
         if not values:
             return messagebox.showinfo("无需写入","没有需要更新的参数。",parent=self.config_window)
+        if "project_id" in values:
+            project=values["project_id"]
+            effect="禁用公司服务器 B" if project=="needSetProjectId" else f"切换到公司项目 {project}"
+            if not messagebox.askyesno("确认项目配置",f"网关 {sn} 重启后将{effect}。\n只保存参数，不自动重启。确认写入吗？",parent=self.config_window):return
+            if not self.valid_target(self.config_target):return
         try:
             self.send_request(sn,"s2","set",values,"gateway_write","网关参数")
             if getattr(self,"config_window",None) is not None and self.config_window.winfo_exists():
@@ -1452,7 +1466,7 @@ class App:
             self.config_window.lift();return
         self.config_target=target
         d,sn=target
-        win=tk.Toplevel(self.root);self.config_window=win;win.title("网关配置 · "+d.get("name","设备"));center_dialog(self.root,win,660,560);win.configure(bg="#07111f");win.transient(self.root)
+        win=tk.Toplevel(self.root);self.config_window=win;win.title("网关配置 · "+d.get("name","设备"));center_dialog(self.root,win,760,590);win.configure(bg="#07111f");win.transient(self.root)
         win.protocol("WM_DELETE_WINDOW",lambda:(setattr(self,"config_entries",None),win.destroy()))
         tk.Label(win,text="网关配置参数",fg="#e7f0fb",bg="#07111f",font=("Microsoft YaHei UI",16,"bold")).pack(anchor="w",padx=13,pady=(10,1))
         tk.Label(win,text=d["sn"]+"  ·  仅写入已修改的参数",fg="#99b3ce",bg="#07111f").pack(anchor="w",padx=13,pady=(0,6))
@@ -1485,11 +1499,16 @@ class App:
                     ent.pack_configure(pady=0)
                 else:
                     ent=tk.Entry(box,bg="#071625",fg="#e7f0fb",insertbackground="white",
-                                 relief="flat",width=14,justify="right",font=("Microsoft YaHei UI",10),
+                                 relief="flat",width=24 if tag=="project_id" else 14,justify="right",font=("Microsoft YaHei UI",10),
                                  highlightthickness=1,highlightbackground="#203c55",highlightcolor="#62daff")
                     ent.pack(fill="x",ipady=1)
                     ent.insert(0,str(d.get(tag,"")))
+                    if tag=="project_id" and tag not in d:
+                        ent.insert(0,"未读取或固件不支持")
+                        ent.configure(state="disabled",disabledforeground="#99b3ce",disabledbackground="#071625")
                 self.config_entries[tag]=ent
+        hint="所属项目 ID 重启后生效。填 needSetProjectId 可停用 B，恢复出厂也会清除项目。"
+        tk.Label(win,text=hint,bg="#07111f",fg="#ffc562").pack(anchor="w",padx=13)
         buttons=tk.Frame(win,bg="#07111f");buttons.pack(fill="x",padx=13,pady=9)
         tk.Button(buttons,text="写入网关参数",command=self.write_gateway,bg="#266fbd",fg="white",font=("Microsoft YaHei UI",9),relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
         tk.Button(buttons,text="取消",command=lambda:(setattr(self,"config_entries",None),win.destroy()),bg="#38536b",fg="white",font=("Microsoft YaHei UI",9),relief="flat",padx=12,pady=7).pack(side="left")
@@ -1872,7 +1891,7 @@ class App:
                                        activebackground="#266fbd",activeforeground="white")
         menu=self.project_popup
         menu.delete(0,"end")
-        menu.add_command(label="修改项目名称",command=lambda:self.rename_project_dialog(pid))
+        menu.add_command(label="修改地点名称",command=lambda:self.rename_project_dialog(pid))
         try:
             menu.tk_popup(event.x_root,event.y_root)
         finally:
@@ -1883,15 +1902,15 @@ class App:
         if not self.tree.exists(pid):return
         old=pid[2:]
         w=tk.Toplevel(self.root)
-        w.title("修改项目名称")
+        w.title("修改地点名称")
         w.transient(self.root)
         w.configure(bg="#07111f")
         center_dialog(self.root,w,420,220)
-        tk.Label(w,text="修改项目名称",bg="#07111f",fg="#e7f0fb",
+        tk.Label(w,text="修改地点名称",bg="#07111f",fg="#e7f0fb",
                  font=("Microsoft YaHei UI",15,"bold")).pack(anchor="w",padx=20,pady=(14,10))
         panel=tk.Frame(w,bg="#0d1b2d",highlightbackground="#1d3853",highlightthickness=1)
         panel.pack(fill="x",padx=20)
-        tk.Label(panel,text=f"项目名称（包含 {len(self.tree.get_children(pid))} 台网关）",
+        tk.Label(panel,text=f"地点名称（包含 {len(self.tree.get_children(pid))} 台网关）",
                  bg="#0d1b2d",fg="#99b3ce").pack(anchor="w",padx=12,pady=(8,4))
         entry=tk.Entry(panel,bg="#071625",fg="#e7f0fb",insertbackground="white",relief="flat",font=("Segoe UI",10))
         entry.pack(fill="x",padx=12,ipady=4,pady=(0,12))
@@ -1912,7 +1931,7 @@ class App:
     def rename_project(self,pid,name,parent):
         new_id="p:"+name
         if not name or self.tree.exists(new_id):
-            messagebox.showwarning("修改项目名称","项目名称已存在" if name else "请输入项目名称",parent=parent)
+            messagebox.showwarning("修改地点名称","地点名称已存在" if name else "请输入地点名称",parent=parent)
             return False
         members=[d for d in self.devices if (d.get("project") or "未分组")==pid[2:]]
         if not members or not self.tree.exists(pid):return False
@@ -1956,7 +1975,7 @@ class App:
         panel.pack(fill="x",padx=20)
         panel.columnconfigure(0,weight=1)
         bg,fg="#071625","#e7f0fb"
-        for row,label in enumerate(("所属项目","网关名称","SN（16 位十六进制）")):
+        for row,label in enumerate(("所属地点","网关名称","SN（16 位十六进制）")):
             tk.Label(panel,text=label,bg="#0d1b2d",fg="#99b3ce").grid(row=2*row,column=0,sticky="w",pady=(4,3))
         projects=[pid[2:] for pid in self.tree.get_children()]
         selection=self.tree.selection()
@@ -1996,8 +2015,8 @@ class App:
             else:
                 project.grid_remove()
                 picker.grid()
-                switch.configure(text="新增项目")
-        switch=tk.Button(panel,text="新增项目",command=toggle,bg="#167765",fg="white",relief="flat",padx=10)
+                switch.configure(text="新增地点")
+        switch=tk.Button(panel,text="新增地点",command=toggle,bg="#167765",fg="white",relief="flat",padx=10)
         switch.grid(row=1,column=1,padx=(8,0))
         if not projects:toggle();switch.configure(state="disabled")
         def ok():
@@ -2005,7 +2024,7 @@ class App:
             label=name.get().strip()
             x=sn.get().strip().upper()
             def warn(msg):messagebox.showwarning(title,msg,parent=w)
-            if not group:return warn("请选择或输入项目名称")
+            if not group:return warn("请选择或输入地点名称")
             if not label:return warn("请输入网关名称")
             if not re.fullmatch("[0-9A-F]{16}",x):return warn("SN 应为 16 位十六进制字符")
             if any(d is not original and d["sn"]==x for d in self.devices):return warn("该 SN 已存在")
@@ -2051,7 +2070,7 @@ class App:
             self.tree.selection_set(self.tree.get_children()[0])
             self.select()
         else:
-            self.title.configure(text="请选择项目或网关")
+            self.title.configure(text="请选择地点或网关")
             self.meta.configure(text="")
             self.gateway_status.configure(text="尚未读取网关参数",fg="#89a0b8")
             for widget in (self.info,self.points_title,self.points_area,self.control_bar,self.gateway_toolbar):

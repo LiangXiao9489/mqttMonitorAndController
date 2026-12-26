@@ -347,6 +347,30 @@ class RequestTests(unittest.TestCase):
         for raw in ("-1","2001","0.5",""):
             with self.assertRaises(ValueError):a.config_value(tag,raw)
 
+    def test_company_project(self):
+        a=self.a
+        a.devices[0]["project"]="本地分组"
+        self.reply("123456789","callack",project_id={"v":"needSetProjectId"})
+        self.assertEqual(a.fields["project_id"]["text"],"未配置")
+        a.open_gateway_config()
+        entry=a.config_entries["project_id"]
+        entry.delete(0,"end")
+        entry.insert(0,"enering-gateway-hefei")
+        self.box.askyesno.return_value=True
+        a.write_gateway()
+        body=a.mqtt.publish.call_args.args[2]["d"]["0"]
+        self.assertEqual(body,dict(project_id="enering-gateway-hefei",mid=body["mid"]))
+        self.assertEqual(a.devices[0]["project"],"本地分组")
+        for value in ("","x/y","a b","a+","x#","ABC ","a"*65):
+            with self.assertRaises(ValueError):a.config_value("project_id",value)
+
+    def test_old_firmware_project_disabled(self):
+        a=self.a
+        a.open_gateway_config()
+        self.assertEqual(str(a.config_entries["project_id"]["state"]),"disabled")
+        a.write_gateway()
+        a.mqtt.publish.assert_not_called()
+
     def test_partial_config(self):
         a=self.a
         d=a.devices[0]
