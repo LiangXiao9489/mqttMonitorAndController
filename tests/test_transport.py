@@ -15,6 +15,26 @@ class Transport(unittest.TestCase):
         self.client=m["MQTT"](self.app)
         self.sock=Mock()
 
+    def test_iot_subscribe_only(self):
+        link=m["IotSubscription"]("/d/test","example")
+        data=b'{"d":{"ABC":{}}}'
+        frames=iter([conn,packet(144,b"\0\1\1"),
+                     packet(50,b"\0\7/d/test\0\5"+data),packet(48,b"\0\6/d/bad"+data)])
+        def read(size):
+            try:return next(frames)
+            except StopIteration:
+                link.stop=True
+                raise socket.timeout()
+        self.sock.recv.side_effect=read
+        link.session(self.sock,0)
+        tx=[call.args[0] for call in self.sock.sendall.call_args_list]
+        self.assertIn(b"\x00\x04mqtt\x00\x07example",tx[0])
+        self.assertEqual(tx[1],packet(130,b"\0\1\0\7/d/test\1"))
+        self.assertEqual(tx[2:], [packet(64,b"\0\5")])
+        self.assertEqual(len(link.inbox),1)
+        self.assertEqual(link.inbox[0][1:],("/d/test",data.decode()))
+        with self.assertRaises(RuntimeError):link.publish()
+
     def test_heartbeat(self):
         app=m["App"].__new__(m["App"])
         device=dict(sn="A",online=False)

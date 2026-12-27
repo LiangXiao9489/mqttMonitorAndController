@@ -347,6 +347,47 @@ class RequestTests(unittest.TestCase):
         for raw in ("-1","2001","0.5",""):
             with self.assertRaises(ValueError):a.config_value(tag,raw)
 
+    def test_iot_project_window(self):
+        a=self.a
+        a.iot_secret="test"
+        d=a.devices[0]
+        self.assertEqual(a.iot_button["state"],"disabled")
+        for project in ("needSetProjectId","bad/+",""):
+            self.reply("123456789","callack",project_id={"v":project})
+            self.assertEqual(a.iot_button["state"],"disabled")
+        self.reply("123456789","callack",project_id={"v":"enering-gateway-hefei"})
+        self.assertEqual(a.iot_button["state"],"normal")
+        a.iot_button.invoke()
+        w=a.iot_windows["0"]
+        self.assertEqual(w.link.topic,"/d/enering-gateway-hefei")
+        original=a.log.get("1.0","end")
+        w.link.iot_data(w.link.topic,'{"d":{"other":{}}}')
+        w.link.iot_data(w.link.topic,'{"d":{"0":{"x":1}}}')
+        w.after_cancel(w.timer)
+        w.poll()
+        self.assertIn("other",w.log.get("1.0","end"))
+        w.only_sn.set(True)
+        w.render()
+        self.assertNotIn("other",w.log.get("1.0","end"))
+        self.assertIn('"x":1',w.log.get("1.0","end"))
+        self.assertEqual(a.log.get("1.0","end"),original)
+        w.clear()
+        self.assertFalse(w.records)
+        old=w.link
+        self.reply("123456789","callack",project_id={"v":"new"})
+        self.assertTrue(old.stop)
+        self.assertEqual(w.link.topic,"/d/new")
+        d["online"]=False
+        a.refresh_live_view("0")
+        self.assertIsNone(w.link)
+        self.assertEqual(a.iot_button["state"],"disabled")
+        self.reply("123456789","callack",project_id={"v":"back"})
+        last=w.link
+        self.assertEqual(last.topic,"/d/back")
+        w.destroy()
+        self.assertTrue(last.stop)
+        self.assertFalse(a.iot_windows)
+
     def test_company_project(self):
         a=self.a
         a.devices[0]["project"]="本地分组"

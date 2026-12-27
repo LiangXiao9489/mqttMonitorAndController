@@ -6,7 +6,7 @@ from urllib.parse import urlsplit, unquote, quote
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 import zlib
-from tkinter import ttk, messagebox, filedialog
+from tkinter import ttk, messagebox, filedialog, simpledialog
 
 BROKER="broker.emqx.io"; PORT=1883
 LOG_LIMIT=1000
@@ -108,6 +108,8 @@ class MQTTGroup:
 
 
 class MQTT:
+    endpoint=(BROKER,PORT)
+    iot=False
     def __init__(self, app, sns=None, trace=False):
         self.sns=tuple(d["sn"] for d in app.devices) if sns is None else sns
         self.trace=trace
@@ -126,7 +128,7 @@ class MQTT:
         while not self.stop:
             generation=self.generation
             try:
-                with socket.create_connection((BROKER,PORT),10) as s:
+                with socket.create_connection(self.endpoint,10) as s:
                     s.settimeout(1)
                     try:self.session(s,generation)
                     finally:
@@ -139,6 +141,10 @@ class MQTT:
     def session(self,s,generation):
         cid=("specialMQTTX_"+os.urandom(8).hex()).encode()
         body=struct.pack("!H4sBBH",4,b"MQTT",4,2,60)+struct.pack("!H",len(cid))+cid
+        if self.iot:
+            body=struct.pack("!H4sBBH",4,b"MQTT",4,0xc2,60)
+            for field in (cid,self.username.encode(),self.password.encode()):
+                body+=struct.pack("!H",len(field))+field
         s.sendall(packet(0x10,body))
         reader=PacketReader()
         expected=0x20
@@ -170,7 +176,7 @@ class MQTT:
             if expected==0x20:
                 if len(d)!=2 or d[1]!=0:raise ConnectionError("Broker 拒绝连接")
                 prefixes=("d4",) if self.trace else ("d","d2","d3")
-                topics=[f"/{p}/{sn}".encode() for sn in self.sns for p in prefixes]
+                topics=[self.topic.encode()] if self.iot else [f"/{p}/{sn}".encode() for sn in self.sns for p in prefixes]
                 if topics:
                     body=b"\x00\x01"+b"".join(struct.pack("!H",len(t))+t+b"\x01" for t in topics)
                     s.sendall(packet(0x82,body))
@@ -192,8 +198,8 @@ class MQTT:
                 self.sock=s
             expected=None
             next_ping=time.monotonic()+30
-            self.app.event(self.channel,f"已连接 {BROKER}:{PORT}")
-            if topics and not self.trace:
+            self.app.event(self.channel,f"已连接 {self.endpoint[0]}:{self.endpoint[1]}")
+            if topics and not self.trace and not self.iot:
                 self.app.post(500,lambda:self.app.query_all_gateways(self.sns) if self.sock is s else None)
 
     def receive(self,s,k,d):
@@ -206,6 +212,9 @@ class MQTT:
             with self.lock:s.sendall(packet(0x40,d[pos:pos+2]))
             pos+=2
         raw=d[pos:].decode(errors="replace")
+        if self.iot:
+            if topic==self.topic:self.app.iot_data(topic,raw)
+            return
         if topic.startswith("/d4/") and k&1:return  # 不回放保留的抓包消息
         if topic.startswith("/d3/") and not raw:return  # 清除保留消息
         try:obj=json.loads(raw)
@@ -703,13 +712,158 @@ class TraceWindow(tk.Toplevel):
         self.timer=self.after(300,self.refresh)
 
 
+IOT_CREDENTIAL=os.path.join(BASE,"extra","iot-broker.dpapi")
+
+def iot_password():
+    # 本机 Windows 用户保护的凭据不随代码分发。其他电脑也可用环境变量或临时输入。
+    password=os.getenv("SPECIALMQTTX_IOT_PASSWORD")
+    if password:return password
+    if os.name!="nt" or not os.path.isfile(IOT_CREDENTIAL):return None
+    import ctypes as c
+    class Blob(c.Structure):
+        _fields_=[("size",c.c_uint32),("data",c.c_void_p)]
+    try:
+        with open(IOT_CREDENTIAL,"rb") as f:raw=f.read()
+        buf=c.create_string_buffer(raw)
+        source=Blob(len(raw),c.addressof(buf))
+        out=Blob()
+        if c.windll.crypt32.CryptUnprotectData(c.byref(source),None,None,None,None,1,c.byref(out)):
+            try:return c.string_at(out.data,out.size).decode("utf8")
+            finally:c.windll.kernel32.LocalFree(c.c_void_p(out.data))
+    except (OSError,ValueError):pass
+    return None
+
+def iot_topic(device):
+    project=device.get("project_id")
+    if (device.get("online") and isinstance(project,str) and project!="needSetProjectId"
+            and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}",project)):
+        return "/d/"+project
+
+class IotSubscription(MQTT):
+    """单项目只读连接，独立队列避免 B 消息进入 A 的状态和应答处理。"""
+    endpoint=("114.251.165.201",39116)
+    iot=True
+    username="mqtt"
+    def __init__(self,topic,password):
+        super().__init__(self,())
+        self.topic=topic
+        self.password=password
+        self.inbox=deque(maxlen=LOG_LIMIT)
+        self.status="正在连接公司服务器…"
+
+    def event(self,channel,text):
+        self.status="已订阅 · "+text if text.startswith("已连接") else text
+
+    def iot_data(self,topic,raw):
+        self.inbox.append((time.strftime("%H:%M:%S"),topic,raw))
+
+    def publish(self,*args,**kwargs):
+        raise RuntimeError("IOT 消息流只读")
+
+class IotWindow(tk.Toplevel):
+    def __init__(self,app,device,password):
+        super().__init__(app.root)
+        self.app,self.device,self.sn,self.password=app,device,device["sn"],password
+        self.link=None
+        self.records=deque(maxlen=LOG_LIMIT)
+        self.visible=deque()
+        self.only_sn=tk.BooleanVar(self,False)
+        self.follow=tk.BooleanVar(self,True)
+        self.title("IOT 消息流 · "+self.sn)
+        self.configure(bg="#0d1b2d")
+        center_dialog(app.root,self,820,570)
+        self.minsize(580,340)
+        head=tk.Frame(self,bg="#0d1b2d")
+        head.pack(fill="x",padx=16,pady=(12,6))
+        tk.Label(head,text="IOT 消息流",bg="#0d1b2d",fg="#e7f0fb",font=("Segoe UI",14,"bold")).pack(side="left")
+        tk.Button(head,text="清屏",command=self.clear,bg="#26384b",fg="#e7f0fb",relief="flat",padx=8,pady=3).pack(side="right")
+        for text,var,fn in [("自动滚动",self.follow,None),("仅当前网关",self.only_sn,self.render)]:
+            tk.Checkbutton(head,text=text,variable=var,command=fn,bg="#0d1b2d",fg="#c7dded",
+                           selectcolor="#102238",activebackground="#0d1b2d",activeforeground="white").pack(side="right",padx=7)
+        self.caption=tk.Label(self,bg="#0d1b2d",fg="#62daff",anchor="w")
+        self.caption.pack(fill="x",padx=16)
+        self.notice=tk.Label(self,bg="#0d1b2d",anchor="w")
+        self.notice.pack(fill="x",padx=16,pady=(3,8))
+        panel=tk.Frame(self,bg="#102238")
+        panel.pack(fill="both",expand=True,padx=10,pady=(0,10))
+        self.log=tk.Text(panel,bg="#102238",fg="#9eb8cf",padx=6,pady=6,relief="flat",
+                         font=("Consolas",10),wrap="char",state="disabled")
+        scroll=ttk.Scrollbar(panel,command=self.log.yview)
+        scroll.pack(side="right",fill="y")
+        self.log.configure(yscrollcommand=scroll.set)
+        self.log.pack(side="left",fill="both",expand=True)
+        self.protocol("WM_DELETE_WINDOW",self.destroy)
+        self.sync()
+        self.timer=self.after(100,self.poll)
+
+    def sync(self):
+        topic=iot_topic(self.device)
+        if self.link and self.link.topic==topic:return
+        if self.link:
+            self.link.close()
+            self.link=None
+            self.clear()
+        self.caption.configure(text=self.sn+"   ·   "+(topic or "等待网关上线并读取项目 ID"))
+        self.log.configure(bg="#102238" if topic else "#18212c")
+        if not topic:
+            self.notice.configure(text="已暂停订阅",fg="#8193ad")
+            return
+        self.link=IotSubscription(topic,self.password)
+        self.notice.configure(text=self.link.status,fg="#ffc562")
+        self.link.start()
+
+    def poll(self):
+        link=self.link
+        if link:
+            self.notice.configure(text=link.status,fg="#4fe0a2" if link.sock else "#ffc562")
+            for _ in range(40):
+                try:record=link.inbox.popleft()
+                except IndexError:break
+                self.records.append(record)
+                self.append(record)
+        self.timer=self.after(100,self.poll)
+
+    def append(self,record):
+        ts,topic,raw=record
+        if self.only_sn.get():
+            try:obj=json.loads(raw)
+            except (ValueError,RecursionError):return
+            if not isinstance(obj,dict) or not isinstance(obj.get("d"),dict) or self.sn not in obj["d"]:return
+        self.log.configure(state="normal")
+        if self.visible:self.log.insert("end","─"*48+"\n")
+        self.log.insert("end",ts+"  "+topic+"  "+raw+"\n")
+        self.visible.append(raw.count("\n")+1)
+        if len(self.visible)>LOG_LIMIT:
+            self.log.delete("1.0",f"{self.visible.popleft()+2}.0")
+        self.log.configure(state="disabled")
+        if self.follow.get():self.log.see("end")
+
+    def render(self):
+        self.log.configure(state="normal")
+        self.log.delete("1.0","end")
+        self.log.configure(state="disabled")
+        self.visible.clear()
+        for record in self.records:self.append(record)
+
+    def clear(self):
+        if self.link:self.link.inbox.clear()
+        self.records.clear()
+        self.render()
+
+    def destroy(self):
+        if self.link:self.link.close()
+        if getattr(self,"timer",None):self.after_cancel(self.timer)
+        self.app.iot_windows.pop(self.sn,None)
+        super().destroy()
+
+
 class App:
     def __init__(self,root):
         self.root=root; root.title("MQTTX Control Room"); root.geometry("1641x1100"); root.minsize(980,650)
         self.seen_timer=None; self.devices=self.load(); self.ota_profile=self.load_ota_profile(); self.selected=0; self.selected_dev=None; self.vars={}; self.point_tables=self.load_point_tables()
         self.style=ttk.Style(); self.style.theme_use("clam"); self.style.configure("Treeview",rowheight=34,background="#102238",foreground="#e9f2fb",fieldbackground="#102238"); self.style.configure("TButton",padding=8)
         self.ui_queue=queue.Queue()
-        self.traces={}; self.trace_windows={}
+        self.traces={}; self.trace_windows={}; self.iot_windows={}; self.iot_secret=None
         self.point_widgets={}
         self.point_layout=None
         self.root.after(20,self.drain_ui)
@@ -918,7 +1072,11 @@ class App:
             button.grid(row=0,column=column,sticky="nsew")
         tk.Button(self.gateway_toolbar,text="Modbus 远程抓包",command=self.open_trace,
                   bg="#155777",fg="#e4f7ff",font=("Microsoft YaHei UI",10),relief="flat",pady=4
-                  ).grid(row=1,column=0,columnspan=2*len(actions)-1,sticky="ew",pady=(6,0))
+                  ).grid(row=1,column=0,columnspan=5,sticky="ew",pady=(6,0))
+        self.iot_button=tk.Button(self.gateway_toolbar,text="IOT 消息流",command=self.open_iot,
+            bg="#155777",fg="#e4f7ff",disabledforeground="#8394a7",state="disabled",
+            font=("Microsoft YaHei UI",10),relief="flat",pady=4)
+        self.iot_button.grid(row=1,column=6,columnspan=3,sticky="ew",pady=(6,0))
         self.info=tk.Frame(right,bg=panel_style["bg"])
         self.info_canvas=tk.Canvas(self.info,bg=panel_style["bg"],highlightthickness=0)
         scroller=ttk.Scrollbar(self.info,orient="vertical",command=self.info_canvas.yview)
@@ -1175,6 +1333,8 @@ class App:
             self.selected_dev = None
         if self.selected_dev is None:
             self.title.configure(text="网关 · "+d.get("name","设备"))
+            enabled=bool(iot_topic(d))
+            self.iot_button.configure(state="normal" if enabled else "disabled",bg="#155777" if enabled else "#26384b")
             detail = d.get("project","未分组")+" · 网关自身参数"
             if str(d.get("modbus_trace_enable"))=="1":
                 detail+="  ·  抓包中 "+TRACE_PORTS.get(str(d.get("modbus_trace_port")),"")
@@ -1322,6 +1482,19 @@ class App:
                 return messagebox.showwarning("参数错误","请输入 0～65535 的寄存器整数，单位为 0.01 Hz。")
         try:self.send_request(sn,"s","set",{tag:value},"device_write",tag)
         except Exception as e:messagebox.showerror("写入失败",str(e))
+    def open_iot(self):
+        target=self.current_target()
+        if not target or not iot_topic(target[0]):return
+        d,sn=target
+        if sn in self.iot_windows:
+            win=self.iot_windows[sn]
+            win.deiconify();win.lift()
+            return
+        if not self.iot_secret:
+            self.iot_secret=iot_password() or simpledialog.askstring("公司服务器","请输入公司 MQTT 密码（仅本次运行使用）",show="*",parent=self.root)
+        if not self.iot_secret or not self.valid_target(target) or not iot_topic(d):return
+        self.iot_windows[sn]=IotWindow(self,d,self.iot_secret)
+
     def open_trace(self):
         target=self.current_target()
         if not target:return
@@ -1863,6 +2036,7 @@ class App:
         self.refresh_live_view(sn)
 
     def refresh_live_view(self, sn):
+        if sn in self.iot_windows:self.iot_windows[sn].sync()
         self.refresh(sn)
         if self.selected_sn != sn:
             return
@@ -1874,6 +2048,7 @@ class App:
         self.select()
 
     def forget_gateway(self, sn):
+        if sn in self.iot_windows:self.iot_windows[sn].destroy()
         if sn in self.trace_windows:self.trace_windows[sn].destroy()
         self.traces.pop(sn,None)
         self.gateway_messages.pop(sn, None)
