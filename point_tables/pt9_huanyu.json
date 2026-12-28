@@ -1,7 +1,7 @@
 {
   "table_id": 9,
   "name": "环宇电气数显表",
-  "version": "EPM_huanyu_1.0.0",
+  "version": "EPM_huanyu_1.2.0",
   "points": [
     {
       "tag": "p",
@@ -9,14 +9,19 @@
       "label": "合相有功功率原值 (W)"
     },
     {
+      "tag": "energy_total_raw",
+      "rw": "r",
+      "label": "总电能原值 (0x1D, 0.01 kWh)"
+    },
+    {
       "tag": "energy_forward_raw",
       "rw": "r",
-      "label": "正向电能原值 (0.01 kWh)"
+      "label": "正向电能原值 (0x1F, 0.01 kWh)"
     },
     {
       "tag": "energy_reverse_raw",
       "rw": "r",
-      "label": "反向电能原值 (0.01 kWh)"
+      "label": "反向电能原值 (0x21, 0.01 kWh)"
     },
     {
       "tag": "pt_ratio",
@@ -27,6 +32,11 @@
       "tag": "ct_ratio",
       "rw": "r",
       "label": "电流变比 CT"
+    },
+    {
+      "tag": "energy_total_active",
+      "rw": "r",
+      "label": "总有功电能 (kWh)"
     },
     {
       "tag": "energy_forward_active",
@@ -47,6 +57,218 @@
       "tag": "p_reverse",
       "rw": "r",
       "label": "反向有功功率 (kW)"
+    },
+    {
+      "tag": "voltage_a",
+      "rw": "r",
+      "label": "A 相电压 (0x00)",
+      "unit": "V"
+    },
+    {
+      "tag": "voltage_b",
+      "rw": "r",
+      "label": "B 相电压 (0x01)",
+      "unit": "V"
+    },
+    {
+      "tag": "voltage_c",
+      "rw": "r",
+      "label": "C 相电压 (0x02)",
+      "unit": "V"
+    },
+    {
+      "tag": "current_a",
+      "rw": "r",
+      "label": "A 相电流 (0x03)",
+      "unit": "A"
+    },
+    {
+      "tag": "current_b",
+      "rw": "r",
+      "label": "B 相电流 (0x04)",
+      "unit": "A"
+    },
+    {
+      "tag": "current_c",
+      "rw": "r",
+      "label": "C 相电流 (0x05)",
+      "unit": "A"
+    },
+    {
+      "tag": "current_n",
+      "rw": "r",
+      "label": "零线电流 (0x06)",
+      "unit": "A"
+    },
+    {
+      "tag": "power_active_a",
+      "rw": "r",
+      "label": "A 相有功功率 (0x08)",
+      "unit": "kW"
+    },
+    {
+      "tag": "power_active_b",
+      "rw": "r",
+      "label": "B 相有功功率 (0x09)",
+      "unit": "kW"
+    },
+    {
+      "tag": "power_active_c",
+      "rw": "r",
+      "label": "C 相有功功率 (0x0A)",
+      "unit": "kW"
+    },
+    {
+      "tag": "power_reactive_total",
+      "rw": "r",
+      "label": "合相无功功率 (0x0B)",
+      "unit": "kvar"
+    },
+    {
+      "tag": "power_reactive_a",
+      "rw": "r",
+      "label": "A 相无功功率 (0x0C)",
+      "unit": "kvar"
+    },
+    {
+      "tag": "power_reactive_b",
+      "rw": "r",
+      "label": "B 相无功功率 (0x0D)",
+      "unit": "kvar"
+    },
+    {
+      "tag": "power_reactive_c",
+      "rw": "r",
+      "label": "C 相无功功率 (0x0E)",
+      "unit": "kvar"
+    },
+    {
+      "tag": "power_apparent_total",
+      "rw": "r",
+      "label": "合相视在功率 (0x0F)",
+      "unit": "kVA"
+    },
+    {
+      "tag": "power_apparent_a",
+      "rw": "r",
+      "label": "A 相视在功率 (0x10)",
+      "unit": "kVA"
+    },
+    {
+      "tag": "power_apparent_b",
+      "rw": "r",
+      "label": "B 相视在功率 (0x11)",
+      "unit": "kVA"
+    },
+    {
+      "tag": "power_apparent_c",
+      "rw": "r",
+      "label": "C 相视在功率 (0x12)",
+      "unit": "kVA"
+    },
+    {
+      "tag": "pf_total",
+      "rw": "r",
+      "label": "合相功率因数 (0x13)"
+    },
+    {
+      "tag": "pf_a",
+      "rw": "r",
+      "label": "A 相功率因数 (0x14)"
+    },
+    {
+      "tag": "pf_b",
+      "rw": "r",
+      "label": "B 相功率因数 (0x15)"
+    },
+    {
+      "tag": "pf_c",
+      "rw": "r",
+      "label": "C 相功率因数 (0x16)"
+    },
+    {
+      "tag": "frequency_a",
+      "rw": "r",
+      "label": "A 相频率 (0x1A)",
+      "unit": "Hz"
+    },
+    {
+      "tag": "frequency_b",
+      "rw": "r",
+      "label": "B 相频率 (0x1B)",
+      "unit": "Hz"
+    },
+    {
+      "tag": "frequency_c",
+      "rw": "r",
+      "label": "C 相频率 (0x1C)",
+      "unit": "Hz"
+    },
+    {
+      "tag": "voltage_ab_raw",
+      "rw": "r",
+      "label": "AB 线电压原值 (0x17)"
+    },
+    {
+      "tag": "voltage_ab",
+      "rw": "r",
+      "label": "AB 线电压推算 (0x17)",
+      "unit": "V"
+    },
+    {
+      "tag": "voltage_bc_raw",
+      "rw": "r",
+      "label": "BC 线电压原值 (0x18)"
+    },
+    {
+      "tag": "voltage_bc",
+      "rw": "r",
+      "label": "BC 线电压推算 (0x18)",
+      "unit": "V"
+    },
+    {
+      "tag": "voltage_ca_raw",
+      "rw": "r",
+      "label": "CA 线电压原值 (0x19)"
+    },
+    {
+      "tag": "voltage_ca",
+      "rw": "r",
+      "label": "CA 线电压推算 (0x19)",
+      "unit": "V"
+    },
+    {
+      "tag": "reactive_total_raw",
+      "rw": "r",
+      "label": "总无功电能原值 (0x23)"
+    },
+    {
+      "tag": "reactive_total",
+      "rw": "r",
+      "label": "总无功电能推算 (0x23)",
+      "unit": "kvarh"
+    },
+    {
+      "tag": "reactive_forward_raw",
+      "rw": "r",
+      "label": "正向无功电能原值 (0x25)"
+    },
+    {
+      "tag": "reactive_forward",
+      "rw": "r",
+      "label": "正向无功电能推算 (0x25)",
+      "unit": "kvarh"
+    },
+    {
+      "tag": "reactive_reverse_raw",
+      "rw": "r",
+      "label": "反向无功电能原值 (0x27)"
+    },
+    {
+      "tag": "reactive_reverse",
+      "rw": "r",
+      "label": "反向无功电能推算 (0x27)",
+      "unit": "kvarh"
     }
   ]
 }

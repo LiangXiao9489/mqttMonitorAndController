@@ -75,7 +75,10 @@ def export(source, number, old):
             rw = string(fields(p["downlink"])["rw"])
         elif "from" in p:
             derived[tag] = string(p["from"])
-            directions = {string(fields(v.value)["dir"]) for v in array(p["views"])}
+            # 仅 MQTT 上报的派生点允许空视图列表，默认只读。
+            views = p.get("views")
+            items = () if views is None or (isinstance(views, lua.Table) and not views.fields) else array(views)
+            directions = {string(fields(v.value)["dir"]) for v in items}
             rw = "rw" if directions=={"rw"} and "strategy" not in p else "r"
         else:
             raise ValueError(f"{tag} 缺少下行定义或派生来源")

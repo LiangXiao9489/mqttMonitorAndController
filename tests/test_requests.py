@@ -146,16 +146,26 @@ class RequestTests(unittest.TestCase):
         self.reply("123456789","callack",point_table_id={"v":"9"})
         a.tree.selection_set("d:0:1")
         a.select()
-        values=dict(p="-1234",energy_forward_raw="1234",energy_reverse_raw="50",
-                    pt_ratio="10",ct_ratio="20",energy_forward_active="2468",
-                    energy_reverse_active="100",p_forward="0",p_reverse="246.8")
+        values=dict(p="-1234",energy_total_raw="62657525",energy_total_active="626575.25",
+                    energy_forward_raw="1234",energy_reverse_raw="50",
+                    pt_ratio="10",ct_ratio="20",energy_forward_active="12.34",
+                    energy_reverse_active="0.5",p_forward="0",p_reverse="246.8")
+        values.update(voltage_a="224.9",current_b="43.48",power_active_a="-5.32",
+                      frequency_c="49.95",pf_total="0.997",voltage_ab_raw="39",
+                      voltage_ab="390",reactive_reverse_raw="123",reactive_reverse="1.23")
+        self.assertEqual(len(a.point_widgets),48)
+        self.assertTrue(set(values).issubset(a.point_widgets))
+        units={p["tag"]:p.get("unit","") for p in a.table_metadata[9]["points"]}
+        self.assertEqual(units["current_b"],"A")
+        self.assertEqual(units["power_active_a"],"kW")
+        for tag in a.point_widgets:
+            values.setdefault(tag,"0")
         a.message("/d/0",{"t":"real","d":{"1":{k:{"v":v} for k,v in values.items()}}},"test")
-        self.assertEqual(set(a.point_widgets),set(values))
         for tag,widgets in a.point_widgets.items():
             self.assertIsNone(widgets[3])
-            self.assertEqual(widgets[0]["text"],values[tag])
+            self.assertEqual(widgets[0]["text"],(values[tag]+" "+units[tag]).strip())
 
-        raw=dict(energy_forward_active="2468.000",energy_reverse_active="100.00000",
+        raw=dict(energy_forward_active="12.34000",energy_reverse_active="0.50000",
                  p_forward="0.000000e-308",p_reverse="246.8000")
         a.message("/d/0",{"t":"real","d":{"1":{k:{"v":v} for k,v in raw.items()}}},"test")
         for tag in raw:
