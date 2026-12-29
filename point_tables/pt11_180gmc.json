@@ -1,0 +1,95 @@
+{
+  "table_id": 11,
+  "name": "大连 180GMC 热泵",
+  "version": "EPM_180gmc_heat_pump_1.0.0",
+  "points": [
+    {
+      "tag": "unit_state",
+      "rw": "r",
+      "label": "机组状态"
+    },
+    {
+      "tag": "cool_set_temp",
+      "rw": "rw",
+      "label": "制冷回水设定",
+      "unit": "℃"
+    },
+    {
+      "tag": "heat_set_temp",
+      "rw": "rw",
+      "label": "制热回水设定",
+      "unit": "℃"
+    },
+    {
+      "tag": "ambient_temp",
+      "rw": "r",
+      "label": "环境温度",
+      "unit": "℃"
+    },
+    {
+      "tag": "outlet_temp",
+      "rw": "r",
+      "label": "出水温度",
+      "unit": "℃"
+    },
+    {
+      "tag": "return_temp",
+      "rw": "r",
+      "label": "回水温度",
+      "unit": "℃"
+    },
+    {
+      "tag": "run_mode",
+      "rw": "rw",
+      "label": "设定模式"
+    },
+    {
+      "tag": "defrost_comp_count",
+      "rw": "r",
+      "label": "除霜压机数（占位）",
+      "unit": "台"
+    },
+    {
+      "tag": "water_flow_switch",
+      "rw": "r",
+      "label": "水流开关"
+    },
+    {
+      "tag": "total_run_time",
+      "rw": "r",
+      "label": "累计运行时间（占位）",
+      "unit": "h"
+    },
+    {
+      "tag": "comm_fault",
+      "rw": "r",
+      "label": "通讯故障（占位）"
+    },
+    {
+      "tag": "power_on_cmd",
+      "rw": "w",
+      "label": "启动命令（写 1）"
+    },
+    {
+      "tag": "power_off_cmd",
+      "rw": "w",
+      "label": "停机命令（写 1）"
+    },
+    {
+      "tag": "reset_cmd",
+      "rw": "w",
+      "label": "报警复位（写 1）"
+    },
+    {
+      "tag": "module_setting",
+      "rw": "r",
+      "label": "模块台数",
+      "unit": "台"
+    }
+  ],
+  "unpolled": [
+    "power_on_cmd",
+    "power_off_cmd",
+    "reset_cmd"
+  ]
+}

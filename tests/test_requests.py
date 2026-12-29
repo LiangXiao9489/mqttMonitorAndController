@@ -322,6 +322,54 @@ class RequestTests(unittest.TestCase):
         self.assertFalse(a.fields["local_sample_ms"].winfo_manager())
         self.assertTrue(a.fields["write_through_en"].winfo_manager())
 
+    def test_180gmc_table(self):
+        a = self.a
+        self.reply("123456789", "callack", point_table_id={"v":"6"})
+        a.open_gateway_config()
+        picker = a.config_entries["point_table_id"]
+        caption = "（11）大连 180GMC 热泵"
+        picker.current(list(picker["values"]).index(caption))
+        a.write_gateway()
+        packet = a.mqtt.publish.call_args.args[2]["d"]["0"]
+        self.assertEqual(packet, {"point_table_id":"11", "mid":packet["mid"]})
+        self.reply("123456789", "change", point_table_id={"v":"11"}, meter_index={"v":"7"})
+        self.assertEqual(a.fields["point_table_id"]["text"], caption)
+        self.assertIn("180GMC", a.tree.item("d:0:1", "text"))
+        a.tree.selection_set("d:0:1")
+        a.select()
+        widgets = a.point_widgets
+        self.assertEqual(len(widgets), 15)
+        commands = {"power_on_cmd","power_off_cmd","reset_cmd"}
+        self.assertEqual({k for k,w in widgets.items() if w[3]},
+                         commands | {"cool_set_temp","heat_set_temp","run_mode"})
+        self.assertEqual({k for k,w in widgets.items() if w[4]}, commands)
+        # 12.25 HP7 第一轮数据经 11 号固件转换后的 MQTT 读数
+        values = dict(unit_state=513, cool_set_temp=12, heat_set_temp=45,
+                      ambient_temp=-9999, outlet_temp=33, return_temp=33,
+                      run_mode=1, water_flow_switch=1, module_setting=7,
+                      defrost_comp_count=0, total_run_time=0, comm_fault=0)
+        self.assertEqual(set(widgets), set(values) | commands)
+        body = {k:{"v":str(v),"q":"1"} for k,v in values.items()}
+        a.message("/d/0", {"t":"real", "d":{"1":body}}, "test")
+        for tag, text in dict(unit_state="待机、故障 (513)", ambient_temp="探头故障 (-9999)",
+                              outlet_temp="33 ℃", heat_set_temp="45 ℃", run_mode="制热 (1)",
+                              water_flow_switch="闭合 (1)", module_setting="7 台").items():
+            self.assertEqual(widgets[tag][0]["text"], text)
+        self.assertEqual(widgets["run_mode"][3].get(), "1")
+        a.message("/d/0", {"t":"change","d":{"1":{"run_mode":{"v":"2"},
+                  "unit_state":{"v":"4"}, "water_flow_switch":{"v":"0","q":"0"}}}}, "test")
+        self.assertEqual(widgets["unit_state"][0]["text"], "运行 (4)")
+        self.assertEqual(widgets["run_mode"][0]["text"], "制冷 (2)")
+        self.assertEqual(widgets["water_flow_switch"][0]["text"], "数据无效")
+        self.assertEqual(widgets["module_setting"][0]["text"], "7 台")
+        a.mqtt.publish.reset_mock()
+        for tag, value in (("module_setting","1"), ("run_mode","0"),
+                           ("heat_set_temp","42.5"), ("power_off_cmd","2")):
+            a.write_point("0",tag,value)
+        a.mqtt.publish.assert_not_called()
+        a.write_point("0","heat_set_temp","45")
+        self.assertEqual(a.mqtt.publish.call_args.args[2]["d"]["1"]["heat_set_temp"],"45")
+
     def test_table_picker(self):
         a=self.a
         self.reply("123456789","callack",point_table_id={"v":"6"})

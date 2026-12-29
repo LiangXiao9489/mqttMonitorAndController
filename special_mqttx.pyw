@@ -28,6 +28,25 @@ def display_point_value(value):
     plain = format(number, "f")
     return plain.rstrip("0").rstrip(".") if "." in plain else plain
 
+def gmc_reading(tag, text, unit, quality):
+    """11 号表上报的是平台状态字和整数℃，写入框仍使用原始数值。"""
+    if text in ("—", "", "None"):
+        return "—"
+    if str(quality) == "0":
+        return "数据无效"
+    if unit == "℃" and text == "-9999":
+        return "探头故障 (-9999)"
+    if tag == "unit_state" and re.fullmatch(r"[0-9]{1,5}", text):
+        word = int(text)
+        flags = [name for mask, name in ((1,"待机"), (4,"运行"), (512,"故障")) if word & mask]
+        state = "、".join(flags) or ("无有效状态" if not word else "未知状态")
+        return f"{state} ({text})"
+    if tag == "run_mode":
+        return {"0":"无数据 (0)", "1":"制热 (1)", "2":"制冷 (2)"}.get(text, text)
+    if tag == "water_flow_switch":
+        return {"0":"断开 (0)", "1":"闭合 (1)"}.get(text, text)
+    return f"{text} {unit}" if unit else text
+
 def save_json(path,data):
     temp=None
     try:
@@ -1429,7 +1448,7 @@ class App:
             tk.Label(card,text="值",fg="#89a0b8",bg="#10243a").grid(row=0,column=1)
             val=tk.Label(card,fg="#e7f0fb",bg="#10243a",font=("Segoe UI",12,"bold"),width=11,anchor="w")
             val.point_unit=units.get(tag,"")
-            if val.point_unit:val.configure(width=0)
+            if val.point_unit or table_id==11:val.configure(width=0)
             card.columnconfigure(2,minsize=118 if units else 0)
             val.grid(row=0,column=2,sticky="w",padx=(0,5))
             quality=tk.Label(card,fg="#54d6ff",bg="#10243a",width=5,anchor="w")
@@ -1455,7 +1474,9 @@ class App:
             item={} if unpolled else points.get(tag,{})
             if not isinstance(item,dict):item={"v":item}
             text=display_point_value(item.get("v","—"))
-            if val.point_unit and text not in ("—","", "None"):
+            if self.point_layout[2] == 11:
+                text=gmc_reading(tag,text,val.point_unit,item.get("q"))
+            elif val.point_unit and text not in ("—","", "None"):
                 text+=" "+val.point_unit
             self.update_label(val,text)
             self.update_label(quality,"q="+str(item.get("q","—")))
@@ -1473,6 +1494,14 @@ class App:
                    for key, rw, _ in self.point_tables.get(number, ())):
             return messagebox.showwarning("无法写入", "当前网关离线或点表未授权写入该点位。")
         value=self.normalize_value(value)
+        if number==11:
+            if tag=="run_mode" and value not in ("1","2"):
+                return messagebox.showwarning("参数错误","设定模式仅支持 1（制热）或 2（制冷）。")
+            if tag in ("cool_set_temp","heat_set_temp") and (
+                not re.fullmatch(r"-?[0-9]{1,4}",value) or abs(int(value))>3276):
+                return messagebox.showwarning("参数错误","请输入可换算为设备寄存器值的整数温度（℃）。")
+            if tag in ("power_on_cmd","power_off_cmd","reset_cmd") and value not in ("0","1"):
+                return messagebox.showwarning("参数错误","命令写 1 执行，写 0 无动作。")
         if number==1:
             if self.normalize_value(gateway.get("mqtt_do_en",""))=="0":
                 return messagebox.showwarning("无法写入","当前循环泵已关闭 MQTT 写使能。")
