@@ -116,6 +116,84 @@ class RequestTests(unittest.TestCase):
             pass
         return a.tree
 
+    def submit_gateway(self,sn):
+        win=self.a.root.grab_current()
+        fields={c.winfo_name():c for panel in win.winfo_children() for c in panel.winfo_children()}
+        if not fields["name"].get():fields["name"].insert(0,"新网关")
+        fields["sn"].delete(0,"end")
+        fields["sn"].insert(0,sn)
+        next(c for c in fields.values() if isinstance(c,tk.Button) and c["text"]=="保存").invoke()
+
+    def test_duplicate_sn_validation(self):
+        a=self.a
+        sn="ABCDEF0123456789"
+        a.devices[2].update(sn=" "+sn.lower()+" ",project="西安",name="旧网关")
+        a.refresh()
+        a.add()
+        self.submit_gateway(sn)
+        a.save.assert_not_called()
+        self.assertIn("西安 · 旧网关",self.box.showwarning.call_args.args[1])
+        a.root.grab_current().destroy()
+        a.edit_device()
+        self.submit_gateway(sn.lower())
+        a.save.assert_not_called()
+        self.assertEqual(self.box.showwarning.call_count,2)
+        a.root.grab_current().destroy()
+        a.add()
+        self.submit_gateway("abcdef0123456780")
+        a.save.assert_called_once()
+        self.assertEqual(a.devices[-1]["sn"],"ABCDEF0123456780")
+
+    def test_duplicate_rows_and_correction(self):
+        a=self.a
+        sn="ABCDEF0123456789"
+        first,second,third=a.devices[:3]
+        first.update(sn=sn,project="西安")
+        second.update(sn=sn,project="西安")
+        third.update(sn=sn.lower(),project="大连")
+        a.refresh()
+        tree=a.tree
+        one,two=tree.get_children("p:西安")
+        three,=tree.get_children("p:大连")
+        for gid in (one,two,three):
+            self.assertEqual(tree.item(gid,"tags"),("duplicate",))
+        tree.selection_set(two)
+        a.select()
+        self.assertIs(a.current_target()[0],second)
+        self.reply("123456789","callack",sn=sn,point_table_id={"v":"6"})
+        self.assertEqual(tree.selection(),(two,))
+        for gid in (one,two):
+            self.assertEqual(tree.item(gid,"tags"),("duplicate",))
+            self.assertEqual(tree.set(gid,"state"),"在线")
+            self.assertEqual(len(tree.get_children(gid)),1)
+        a.move_gateway(two,0)
+        self.assertIs(a.devices[0],second)
+        self.assertIs(a.devices[1],first)
+        a.edit_device()
+        self.submit_gateway("1111111111111111")
+        self.assertEqual(first["sn"],sn)
+        self.assertEqual(second["sn"],"1111111111111111")
+        self.assertEqual(tree.item(one,"tags"),("duplicate",))
+        self.assertEqual(tree.item(tree.selection()[0],"tags"),("offline",))
+        tree.selection_set(three)
+        a.delete_device()
+        self.assertEqual(tree.item(one,"tags"),("online",))
+
+    def test_delete_first_duplicate(self):
+        a=self.a
+        sn="ABCDEF0123456789"
+        for d in a.devices[:2]:d.update(sn=sn,project="西安")
+        a.refresh()
+        one,two=a.tree.get_children("p:西安")
+        a.tree.selection_set(one)
+        a.delete_device()
+        self.assertEqual(a.tree.item(two,"tags"),("offline",))
+        a.tree.selection_set(two)
+        a.edit_device()
+        self.submit_gateway(sn)
+        self.assertEqual(a.tree.selection(),(two,))
+        self.assertEqual(a.current_target()[0]["name"],"1")
+
     def test_gateway_drag(self):
         a=self.a
         a.devices[1]["project"]="西安"

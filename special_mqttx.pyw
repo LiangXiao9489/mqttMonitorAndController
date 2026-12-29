@@ -1,6 +1,6 @@
 import json, os, queue, re, socket, struct, threading, time, tkinter as tk
 import tempfile, csv
-from collections import deque
+from collections import Counter, deque
 from decimal import Decimal
 from urllib.parse import urlsplit, unquote, quote
 from urllib.request import Request, urlopen
@@ -11,6 +11,12 @@ from tkinter import ttk, messagebox, filedialog, simpledialog
 BROKER="broker.emqx.io"; PORT=1883
 LOG_LIMIT=1000
 RAW_PANEL_WIDTH=384
+
+def normalized_sn(sn):
+    return sn.strip().upper()
+
+def gateway_row_key(device):
+    return device.get("_row_key",device["sn"])
 
 def display_point_value(value):
     """只整理仪表盘读数，保留原始精度和写入框内容。"""
@@ -1057,6 +1063,7 @@ class App:
         self.tree.tag_configure("project",foreground="#62daff",background="#162f49")
         self.tree.tag_configure("online",foreground="#4fe0a2")
         self.tree.tag_configure("offline",foreground="#e7f0fb")
+        self.tree.tag_configure("duplicate",foreground="#ff6b7a")
         self.tree.pack(padx=10)
         self.gateway_press=None
         self.gateway_dragging=False
@@ -1288,23 +1295,40 @@ class App:
 
     def refresh(self, sn=None):
         if sn is None:
-            active={"g:"+d["sn"] for d in self.devices}
+            counts=Counter(normalized_sn(d["sn"]) for d in self.devices)
+            self.duplicate_sns={key for key,count in counts.items() if count>1}
+            active=set()
+            for d in self.devices:
+                # 重复记录也要能独立选中、拖动和修改。行标识只在本次运行中使用。
+                if "g:"+gateway_row_key(d) in active:
+                    d["_row_key"]=f"{d['sn']}~{id(d)}"
+                active.add("g:"+gateway_row_key(d))
             for pid in self.tree.get_children():
                 for gid in self.tree.get_children(pid):
                     if gid not in active:self.tree.delete(gid)
+        source=None
         for d in self.devices:
             if sn is not None and d["sn"] != sn:
                 continue
+            duplicate=normalized_sn(d["sn"]) in self.duplicate_sns
+            if sn is not None and duplicate:
+                # 同一 MQTT 主题只接收一次消息，更新所有对应行，保留各自的名称和地点。
+                if source is None:source=d
+                else:
+                    for key in (*self.gateway_keys,"online","last_seen","last","live_heartbeat","attached"):
+                        if key in source:d[key]=source[key]
+                        else:d.pop(key,None)
             project=d.get("project") or "未分组"
             pid="p:"+project
             if not self.tree.exists(pid):
                 self.tree.insert("", "end",iid=pid,text=project,tags=("project",),open=False)
-            gid = "g:" + d["sn"]
-            child = f"d:{d['sn']}:{MQTT_DEVICE_ID}"
+            row_key=gateway_row_key(d)
+            gid = "g:" + row_key
+            child = f"d:{row_key}:{MQTT_DEVICE_ID}"
             online = d.get("online")
             seen = time.strftime("%Y-%m-%d %H:%M", time.localtime(d["last_seen"])) if d.get("last_seen") else "—"
             values=(d["sn"],"在线" if online else "离线",seen)
-            tags=("online" if online else "offline",)
+            tags=("duplicate" if duplicate else "online" if online else "offline",)
             if self.tree.exists(gid):
                 if self.tree.parent(gid)!=pid:self.tree.move(gid,pid,"end")
                 self.tree.item(gid,text=d["name"],values=values,tags=tags)
@@ -1512,7 +1536,7 @@ class App:
         order.remove(gid)
         order.insert(index,gid)
         # 只改本地点占用的名单位置，保留其他地点的顺序和所有网关的实时数据。
-        devices={"g:"+d["sn"]:d for d in self.devices}
+        devices={"g:"+gateway_row_key(d):d for d in self.devices}
         slots=[i for i,d in enumerate(self.devices) if (d.get("project") or "未分组")==pid[2:]]
         items=self.devices.copy()
         for i,key in zip(slots,order):items[i]=devices[key]
@@ -1643,8 +1667,9 @@ class App:
         if sn in self.trace_windows:self.trace_windows[sn].notice(text,error)
 
     def current_target(self):
-        if self.selected_dev is None:
-            return next(((d,d["sn"]) for d in self.devices if d["sn"]==self.selected_sn),None)
+        if self.selected_dev is None and self.selected_sn is not None:
+            d=self.devices[self.selected]
+            if d["sn"]==self.selected_sn:return d,d["sn"]
 
     def valid_target(self,target):
         gateway,sn=target
@@ -2173,9 +2198,10 @@ class App:
         self.refresh(sn)
         if self.selected_sn != sn:
             return
-        iid = f"d:{sn}:{self.selected_dev}" if self.selected_dev else None
+        row_key=gateway_row_key(self.devices[self.selected])
+        iid = f"d:{row_key}:{self.selected_dev}" if self.selected_dev else None
         if not iid or not self.tree.exists(iid):
-            iid = "g:" + sn
+            iid = "g:" + row_key
         if self.tree.selection() != (iid,):
             self.tree.selection_set(iid)
         self.select()
@@ -2260,8 +2286,8 @@ class App:
     def selected_gateway_index(self):
         s=self.tree.selection()
         if not s or not s[0].startswith(("g:","d:")):return None
-        sn=s[0].split(":")[1]
-        return next((i for i,d in enumerate(self.devices) if d["sn"]==sn),None)
+        row_key=s[0].split(":")[1]
+        return next((i for i,d in enumerate(self.devices) if gateway_row_key(d)==row_key),None)
 
     def add(self):
         self.gateway_dialog()
@@ -2330,12 +2356,14 @@ class App:
         def ok():
             group=(picker if picker.winfo_manager() else project).get().strip()
             label=name.get().strip()
-            x=sn.get().strip().upper()
+            x=normalized_sn(sn.get())
             def warn(msg):messagebox.showwarning(title,msg,parent=w)
             if not group:return warn("请选择或输入地点名称")
             if not label:return warn("请输入网关名称")
             if not re.fullmatch("[0-9A-F]{16}",x):return warn("SN 应为 16 位十六进制字符")
-            if any(d is not original and d["sn"]==x for d in self.devices):return warn("该 SN 已存在")
+            conflict=next((d for d in self.devices if d is not original and normalized_sn(d["sn"])==x),None)
+            if conflict:
+                return warn(f"该 SN 已存在：{conflict.get('project') or '未分组'} · {conflict['name']}，请勿重复添加。")
             if original and not any(d is original for d in self.devices):return warn("原网关已删除")
             old=original["sn"] if original else None
             record=dict(project=group,name=label,sn=x)
@@ -2345,12 +2373,13 @@ class App:
             if not self.save(items):return
             if original:
                 if old!=x:
-                    self.forget_gateway(old)
+                    if not any(d is not original and d["sn"]==old for d in self.devices):
+                        self.forget_gateway(old)
                     original.clear()
                 original.update(updated)
             else:self.devices.append(updated)
             self.refresh()
-            iid="g:"+x
+            iid="g:"+gateway_row_key(original or updated)
             self.tree.see(iid)
             self.tree.selection_set(iid)
             self.select()
@@ -2370,7 +2399,8 @@ class App:
         if not messagebox.askyesno("确认删除","确定从网关列表删除网关“"+d.get("name",d.get("sn",""))+"”及其挂载设备吗？"):return
         if not self.save([item for item in self.devices if item is not d]):return
         self.devices.pop(idx)
-        self.forget_gateway(d["sn"])
+        if not any(item["sn"]==d["sn"] for item in self.devices):
+            self.forget_gateway(d["sn"])
         self.selected=0
         self.selected_sn=self.selected_dev=None
         self.refresh()
