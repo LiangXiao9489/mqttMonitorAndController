@@ -1058,8 +1058,14 @@ class App:
         self.tree.tag_configure("online",foreground="#4fe0a2")
         self.tree.tag_configure("offline",foreground="#e7f0fb")
         self.tree.pack(padx=10)
+        self.gateway_press=None
+        self.gateway_dragging=False
+        self.drag_scroll=None
+        self.drop_line=tk.Frame(self.tree,bg="#54d6ff",height=2)
         self.tree.bind("<<TreeviewSelect>>",self.select)
         self.tree.bind("<Button-1>",self.force_tree_click)
+        self.tree.bind("<B1-Motion>",self.drag_gateway)
+        self.tree.bind("<ButtonRelease-1>",self.release_gateway)
         self.tree.bind("<Button-3>",self.project_menu)
         self.tree.bind("<Double-Button-1>",lambda e:"break")
         tk.Button(left,text="＋ 添加网关",command=self.add,bg="#266fbd",fg="white",relief="flat",padx=16,pady=8).pack(fill="x",padx=16,pady=16)
@@ -1407,8 +1413,16 @@ class App:
             self.render_points(dev.get("points",{}),self.selected_dev,d["sn"])
         if self.selected_dev is None:self.render_points({},None,d["sn"])
     def force_tree_click(self,event):
+        if self.tree.identify_region(event.x,event.y) not in ("tree","cell"):return
         iid=self.tree.identify_row(event.y)
         if not iid:return
+        if iid.startswith("g:"):
+            # 松手时再处理单击，拖动不会展开网关或触发参数读取。
+            self.gateway_press=(iid,event.y)
+            return "break"
+        return self.activate_tree_item(iid)
+
+    def activate_tree_item(self,iid):
         self.tree.focus_set()
         self.tree.focus(iid)
         if iid.startswith(("p:","g:")):
@@ -1417,6 +1431,96 @@ class App:
         self.select()
         if iid.startswith("g:"):self.call()
         return "break"
+
+    def gateway_drop(self,gid,x,y):
+        tree=self.tree
+        if not (0<=x<tree.winfo_width() and 0<=y<tree.winfo_height()):return
+        row=tree.identify_row(y)
+        if not row:
+            # 最后一个地点下方的留白也可以作为末尾落点。
+            pid=tree.parent(gid)
+            if tree.next(pid):return
+            row=tree.get_children(pid)[-1]
+            box=tree.bbox(row)
+            if not box or y<box[1]+box[3]:return
+        target=tree.parent(row) if row.startswith("d:") else row
+        if not target.startswith("g:") or tree.parent(target)!=tree.parent(gid):return
+        box=tree.bbox(row)
+        if not box or y<box[1]:return
+        _,top,_,height=box
+        old=tree.index(gid)
+        index=tree.index(target)
+        # 指向行中央时，向下拖放在目标后面，向上拖放在前面。
+        offset=y-top-height//2
+        after=row!=target or (index>old if abs(offset)<5 else offset>0)
+        if after and tree.item(target,"open"):
+            children=tree.get_children(target)
+            if children:
+                box=tree.bbox(children[-1])
+                if box:top=box[1]
+        index+=int(after)
+        if index>old:index-=1
+        if index!=old:return index,top+height if after else top
+
+    def drag_gateway(self,event):
+        if not self.gateway_press:return
+        gid,start=self.gateway_press
+        if not self.gateway_dragging and abs(event.y-start)<5:return "break"
+        self.gateway_dragging=True
+        self.cancel_drag_scroll()
+        self.update_gateway_drop(gid,event.x,event.y)
+        return "break"
+
+    def cancel_drag_scroll(self):
+        if self.drag_scroll is not None:
+            self.tree.after_cancel(self.drag_scroll)
+            self.drag_scroll=None
+
+    def update_gateway_drop(self,gid,x,y):
+        tree=self.tree
+        drop=self.gateway_drop(gid,x,y)
+        if drop:
+            self.drop_line.place(x=2,y=drop[1]-1,relwidth=1,width=-4)
+        else:
+            self.drop_line.place_forget()
+        if not (0<=x<tree.winfo_width() and 0<=y<tree.winfo_height()):return
+        first,last=tree.yview()
+        if first>0 and tree.identify_region(10,y-14)=="heading":step=-1
+        elif last<1 and y>=tree.winfo_height()-14:step=1
+        else:return
+        def scroll():
+            self.drag_scroll=None
+            tree.yview_scroll(step,"units")
+            self.update_gateway_drop(gid,x,y)
+        self.drag_scroll=tree.after(140,scroll)
+
+    def release_gateway(self,event):
+        if not self.gateway_press:return
+        gid,_=self.gateway_press
+        self.gateway_press=None
+        if not self.gateway_dragging:return self.activate_tree_item(gid)
+        self.gateway_dragging=False
+        self.cancel_drag_scroll()
+        self.drop_line.place_forget()
+        drop=self.gateway_drop(gid,event.x,event.y)
+        if drop:self.move_gateway(gid,drop[0])
+        return "break"
+
+    def move_gateway(self,gid,index):
+        pid=self.tree.parent(gid)
+        order=list(self.tree.get_children(pid))
+        order.remove(gid)
+        order.insert(index,gid)
+        # 只改本地点占用的名单位置，保留其他地点的顺序和所有网关的实时数据。
+        devices={"g:"+d["sn"]:d for d in self.devices}
+        slots=[i for i,d in enumerate(self.devices) if (d.get("project") or "未分组")==pid[2:]]
+        items=self.devices.copy()
+        for i,key in zip(slots,order):items[i]=devices[key]
+        if not self.save(items):return
+        self.devices=items
+        self.tree.move(gid,pid,index)
+        selected=self.selected_gateway_index()
+        if selected is not None:self.selected=selected
 
     def render_points(self,points,dev_id,sn):
         table_id=self.device_table(self.devices[self.selected]) if dev_id else None

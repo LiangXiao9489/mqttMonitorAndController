@@ -104,6 +104,66 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(a.tree.parent("g:0"),"p:大连")
         self.assertEqual(a.tree.parent("d:0:1"),"g:0")
 
+    def show_drag_tree(self):
+        import _tkinter
+        a=self.a
+        a.call=Mock()
+        a.tree.item("p:未分组",open=True)
+        a.root.attributes("-alpha",0)
+        a.root.deiconify()
+        # 只处理布局和窗口事件，不运行 MQTT 等定时回调。
+        while a.root.tk.dooneevent(_tkinter.WINDOW_EVENTS | _tkinter.IDLE_EVENTS | _tkinter.DONT_WAIT):
+            pass
+        return a.tree
+
+    def test_gateway_drag(self):
+        a=self.a
+        a.devices[1]["project"]="西安"
+        a.refresh()
+        self.reply("123456789","callack",point_table_id={"v":"6"})
+        tree=self.show_drag_tree()
+        tree.item("g:0",open=True)
+        tree.selection_set("d:0:1")
+        a.select()
+        selected=a.devices[0]
+        _,top,_,height=tree.bbox("g:2")
+        end=top+height-5
+        tree.event_generate("<Button-1>",x=60,y=tree.bbox("g:0")[1]+10)
+        tree.event_generate("<B1-Motion>",x=60,y=end)
+        a.save.assert_not_called()
+        self.assertTrue(a.drop_line.place_info())
+        tree.event_generate("<ButtonRelease-1>",x=60,y=end)
+        a.save.assert_called_once_with(a.devices)
+        self.assertEqual([d["sn"] for d in a.devices[:4]],["2","1","0","3"])
+        self.assertEqual(tree.get_children("p:未分组")[:3],("g:2","g:0","g:3"))
+        self.assertEqual(tree.selection(),("d:0:1",))
+        self.assertIs(a.devices[a.selected],selected)
+        self.assertTrue(tree.item("g:0","open"))
+        self.assertFalse(a.drop_line.place_info())
+        a.call.assert_not_called()
+
+    def test_gateway_click_and_cancelled_drag(self):
+        a=self.a
+        tree=self.show_drag_tree()
+        y=tree.bbox("g:3")[1]+10
+        tree.event_generate("<Button-1>",x=60,y=y)
+        tree.event_generate("<B1-Motion>",x=60,y=y+2)
+        tree.event_generate("<ButtonRelease-1>",x=60,y=y+2)
+        a.call.assert_called_once_with()
+        self.assertTrue(tree.item("g:3","open"))
+        self.assertEqual(a.selected_sn,"3")
+        before=tree.get_children("p:未分组")
+        a.save.return_value=False
+        for i,end in enumerate((tree.bbox("p:未分组")[1]+10,tree.bbox("g:0")[1]+5),1):
+            tree.event_generate("<Button-1>",x=60,y=y,time=i*1000)
+            tree.event_generate("<B1-Motion>",x=60,y=end)
+            tree.event_generate("<ButtonRelease-1>",x=60,y=end)
+        a.save.assert_called_once()
+        self.assertEqual(a.save.call_args.args[0][0]["sn"],"3")
+        self.assertEqual(tree.get_children("p:未分组"),before)
+        self.assertEqual(a.devices[0]["sn"],"0")
+        a.call.assert_called_once_with()
+
     def test_rename_project(self):
         a=self.a
         for d in a.devices[:2]:d["project"]="西安"
