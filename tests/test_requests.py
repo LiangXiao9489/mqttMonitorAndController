@@ -1,5 +1,7 @@
 """Offline Tk regression. Never open a broker connection or save user files."""
+import csv
 import os
+import tempfile
 import runpy
 import tkinter as tk
 import unittest
@@ -103,6 +105,91 @@ class RequestTests(unittest.TestCase):
         self.assertFalse(a.tree.exists("p:西安"))
         self.assertEqual(a.tree.parent("g:0"),"p:大连")
         self.assertEqual(a.tree.parent("d:0:1"),"g:0")
+
+    def show_overview(self):
+        a=self.a
+        for d in a.devices[:3]:d["project"]="西安"
+        a.refresh()
+        a.activate_tree_item("p:西安")
+        a.mqtt.publish.assert_not_called()
+        self.assertFalse(a.split.winfo_manager())
+        self.assertIsNone(a.current_target())
+        return a.overview
+
+    def test_project_overview_live(self):
+        a=self.a
+        view=self.show_overview()
+        self.assertEqual(list(view.visible_rows),["0","1","2"])
+        self.reply("123456789","callack",point_table_id={"v":"6"},csq={"v":"17"})
+        self.reply("123456789","callack",sn="1",point_table_id={"v":11},sys_need_reboot={"v":True})
+        self.reply("123456789","callack",sn="4",sys_last_error={"v":"other"})
+        self.assertEqual([b["text"].split()[0] for b in view.cards.values()],["3","2","1","1"])
+        self.assertIn("需要重启",view.rows["1"]["note"])
+        view.cards["异常"].invoke()
+        view.listing.selection_set("1")
+        self.reply(1,"real",channel="d",temp={"v":410,"q":0})
+        self.assertEqual(view.listing.get_children(),("0","1"))
+        self.assertEqual(view.listing.selection(),("1",))
+        self.assertIn("数据无效",view.listing.set("0","note"))
+        self.reply(2,"change",channel="d",temp={"v":415,"q":"1"})
+        self.reply(3,"real",sn="1",channel="d",power_on_cmd={"v":0,"q":"0"})
+        self.reply(4,"change",sn="1",sys_need_reboot={"v":"0"})
+        self.assertFalse(view.visible_rows)
+        self.reply(5,"change",sn="1",sys_last_error={"v":"invalid_value"})
+        self.assertIn("invalid_value",view.rows["1"]["note"])
+        a.devices[1]["last_seen"]=1
+        a.check_online()
+        self.assertFalse(view.visible_rows)
+        view.cards["离线"].invoke()
+        self.assertEqual(view.listing.get_children(),("1","2"))
+        self.assertEqual(view.rows["1"]["table"],"—")
+        a.mqtt.publish.assert_not_called()
+
+    def test_project_overview_filters_and_export(self):
+        a=self.a
+        view=self.show_overview()
+        for sn,csq,fw in (("0","9","v1"),("1","20","v2"),("2","99","v1")):
+            self.reply("123456789","callack",sn=sn,csq={"v":csq},fw={"v":fw},point_table_id={"v":6})
+        view.sort("csq")
+        self.assertEqual(view.listing.get_children(),("1","0","2"))
+        view.sort("csq")
+        self.assertEqual(view.listing.get_children(),("0","1","2"))
+        view.filters["fw"][0].set("v1")
+        view.filters["table"][0].set(view.rows["0"]["table"])
+        view.render()
+        self.reply(2,"change",sn="2",point_table_id={"v":9999})
+        self.assertEqual(view.listing.get_children(),("0",))
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/"list.csv"
+            with patch("tkinter.filedialog.asksaveasfilename",return_value=str(path)):
+                view.export()
+            with path.open(encoding="utf-8-sig",newline="") as file:
+                rows=list(csv.DictReader(file))
+            self.assertEqual([(r["项目"],r["SN"]) for r in rows],[("西安","0")])
+        view.cards["全部"].invoke()
+        self.assertEqual(len(view.visible_rows),3)
+        a.activate_tree_item("p:未分组")
+        self.assertEqual(len(view.visible_rows),27)
+        self.assertNotIn("0",view.rows)
+
+    def test_project_overview_query_and_jump(self):
+        a=self.a
+        view=self.show_overview()
+        view.query()
+        self.assertEqual([call.args[:2] for call in a.mqtt.publish.call_args_list],
+                         [(sn,"s2") for sn in ("0","1","2")])
+        self.assertTrue(all(call.args[2]["t"]=="call" for call in a.mqtt.publish.call_args_list))
+        a.mqtt.publish.side_effect=OSError("offline")
+        view.query()
+        self.assertIn("发送失败 3 台",view.hint["text"])
+        a.mqtt.publish.side_effect=None
+        view.listing.focus("1")
+        view.open_gateway(Mock(keysym="Return"))
+        self.assertEqual(a.selected_sn,"1")
+        self.assertEqual(a.tree.selection(),("g:1",))
+        self.assertFalse(view.winfo_manager())
+        self.assertTrue(a.split.winfo_manager())
+        self.assertTrue(a.info.winfo_manager())
 
     def show_drag_tree(self):
         import _tkinter
@@ -256,6 +343,8 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(a.devices[0]["project"],"西安")
         a.save.return_value=True
         self.assertTrue(a.rename_project("p:西安","新项目",a.root))
+        self.assertEqual(a.overview.project,"新项目")
+        self.assertEqual(list(a.overview.rows),["0","1"])
         self.assertEqual(a.tree.selection(),("p:新项目",))
         self.assertTrue(a.tree.item("p:新项目","open"))
         self.assertEqual(a.tree.get_children("p:新项目"),("g:0","g:1"))
