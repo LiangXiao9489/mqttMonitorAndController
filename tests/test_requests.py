@@ -79,9 +79,7 @@ class RequestTests(unittest.TestCase):
         self.addCleanup(root.update_idletasks)
         self.a = app(root)
         self.a.mqtt = Mock()
-        self.a.selected_sn = "0"
-        self.a.tree.selection_set("g:0")
-        self.a.select()
+        self.a.show_gateway(self.a.devices[0])
 
     def reply(self, mid, ack, sn="0", channel="d2", **values):
         body = {sn if channel=="d2" else "1": dict(values, mid=mid)}
@@ -91,26 +89,30 @@ class RequestTests(unittest.TestCase):
         a=self.a
         a.devices[0]["project"]="西安"
         a.refresh()
-        self.assertEqual(a.tree.parent("g:0"),"p:西安")
-        self.assertFalse(a.tree.item("p:西安","open"))
-        a.tree.selection_set("p:西安")
-        a.select()
-        self.assertIsNone(a.selected_gateway_index())
+        a.show_project("西安")
+        self.assertEqual(a.tree.get_children("p:西安"),())
         self.assertIsNone(a.current_target())
         self.reply("123456789","callack",point_table_id={"v":"6"})
-        self.assertFalse(a.tree.item("p:西安","open"))
-        self.assertEqual(a.tree.parent("d:0:1"),"g:0")
-        a.devices[0]["project"]="大连"
-        a.refresh()
-        self.assertFalse(a.tree.exists("p:西安"))
-        self.assertEqual(a.tree.parent("g:0"),"p:大连")
-        self.assertEqual(a.tree.parent("d:0:1"),"g:0")
+        self.assertEqual(a.tree.get_children("p:西安"),())
+        self.assertEqual(list(a.overview.visible_rows),["0"])
+        a.overview.filter("在线")
+        a.show_gateway(a.devices[0])
+        self.assertTrue(a.back_button.winfo_manager())
+        a.device_button.invoke()
+        self.assertEqual(a.selected_dev,"1")
+        self.assertTrue(a.nav.winfo_manager())
+        a.back_button.invoke()
+        self.assertEqual(a.overview.state_filter,"在线")
+        self.assertEqual(a.overview.project,"西安")
+        self.assertIsNone(a.current_target())
+        self.assertFalse(a.nav.winfo_manager())
+        a.mqtt.publish.assert_not_called()
 
     def show_overview(self):
         a=self.a
         for d in a.devices[:3]:d["project"]="西安"
         a.refresh()
-        a.activate_tree_item("p:西安")
+        a.show_project("西安")
         a.mqtt.publish.assert_not_called()
         self.assertFalse(a.split.winfo_manager())
         self.assertIsNone(a.current_target())
@@ -168,7 +170,7 @@ class RequestTests(unittest.TestCase):
             self.assertEqual([(r["项目"],r["SN"]) for r in rows],[("西安","0")])
         view.cards["全部"].invoke()
         self.assertEqual(len(view.visible_rows),3)
-        a.activate_tree_item("p:未分组")
+        a.show_project("未分组")
         self.assertEqual(len(view.visible_rows),27)
         self.assertNotIn("0",view.rows)
 
@@ -186,7 +188,7 @@ class RequestTests(unittest.TestCase):
         view.listing.focus("1")
         view.open_gateway(Mock(keysym="Return"))
         self.assertEqual(a.selected_sn,"1")
-        self.assertEqual(a.tree.selection(),("g:1",))
+        self.assertEqual(a.tree.selection(),("p:西安",))
         self.assertFalse(view.winfo_manager())
         self.assertTrue(a.split.winfo_manager())
         self.assertTrue(a.info.winfo_manager())
@@ -195,13 +197,13 @@ class RequestTests(unittest.TestCase):
         import _tkinter
         a=self.a
         a.call=Mock()
-        a.tree.item("p:未分组",open=True)
+        a.show_project("未分组")
         a.root.attributes("-alpha",0)
         a.root.deiconify()
         # 只处理布局和窗口事件，不运行 MQTT 等定时回调。
         while a.root.tk.dooneevent(_tkinter.WINDOW_EVENTS | _tkinter.IDLE_EVENTS | _tkinter.DONT_WAIT):
             pass
-        return a.tree
+        return a.overview.listing
 
     def submit_gateway(self,sn):
         win=self.a.root.grab_current()
@@ -216,17 +218,17 @@ class RequestTests(unittest.TestCase):
         sn="ABCDEF0123456789"
         a.devices[2].update(sn=" "+sn.lower()+" ",project="西安",name="旧网关")
         a.refresh()
-        a.add()
+        a.gateway_dialog()
         self.submit_gateway(sn)
         a.save.assert_not_called()
         self.assertIn("西安 · 旧网关",self.box.showwarning.call_args.args[1])
         a.root.grab_current().destroy()
-        a.edit_device()
+        a.gateway_dialog(a.devices[0])
         self.submit_gateway(sn.lower())
         a.save.assert_not_called()
         self.assertEqual(self.box.showwarning.call_count,2)
         a.root.grab_current().destroy()
-        a.add()
+        a.gateway_dialog()
         self.submit_gateway("abcdef0123456780")
         a.save.assert_called_once()
         self.assertEqual(a.devices[-1]["sn"],"ABCDEF0123456780")
@@ -239,47 +241,43 @@ class RequestTests(unittest.TestCase):
         second.update(sn=sn,project="西安")
         third.update(sn=sn.lower(),project="大连")
         a.refresh()
-        tree=a.tree
-        one,two=tree.get_children("p:西安")
-        three,=tree.get_children("p:大连")
-        for gid in (one,two,three):
-            self.assertEqual(tree.item(gid,"tags"),("duplicate",))
-        tree.selection_set(two)
-        a.select()
-        self.assertIs(a.current_target()[0],second)
+        a.show_project("西安")
+        view=a.overview
+        one,two=view.listing.get_children()
+        for key in (one,two):self.assertIn("SN 重复",view.rows[key]["note"])
+        self.assertIs(view.target(two),second)
         self.reply("123456789","callack",sn=sn,point_table_id={"v":"6"})
-        self.assertEqual(tree.selection(),(two,))
-        for gid in (one,two):
-            self.assertEqual(tree.item(gid,"tags"),("duplicate",))
-            self.assertEqual(tree.set(gid,"state"),"在线")
-            self.assertEqual(len(tree.get_children(gid)),1)
-        a.move_gateway(two,0)
+        for key in (one,two):
+            self.assertEqual(view.rows[key]["state"],"异常")
+            self.assertIn("温度",view.rows[key]["table"])
+        view.move_gateway(two,0)
         self.assertIs(a.devices[0],second)
         self.assertIs(a.devices[1],first)
-        a.edit_device()
+        a.gateway_dialog(view.target(two))
         self.submit_gateway("1111111111111111")
         self.assertEqual(first["sn"],sn)
         self.assertEqual(second["sn"],"1111111111111111")
-        self.assertEqual(tree.item(one,"tags"),("duplicate",))
-        self.assertEqual(tree.item(tree.selection()[0],"tags"),("offline",))
-        tree.selection_set(three)
-        a.delete_device()
-        self.assertEqual(tree.item(one,"tags"),("online",))
+        self.assertIn("SN 重复",view.rows[one]["note"])
+        self.assertEqual(view.rows[second["sn"]]["state"],"离线")
+        a.show_project("大连")
+        a.delete_device(third)
+        a.show_project("西安")
+        self.assertEqual(view.rows[one]["state"],"在线")
 
     def test_delete_first_duplicate(self):
         a=self.a
         sn="ABCDEF0123456789"
         for d in a.devices[:2]:d.update(sn=sn,project="西安")
         a.refresh()
-        one,two=a.tree.get_children("p:西安")
-        a.tree.selection_set(one)
-        a.delete_device()
-        self.assertEqual(a.tree.item(two,"tags"),("offline",))
-        a.tree.selection_set(two)
-        a.edit_device()
+        a.show_project("西安")
+        view=a.overview
+        one,two=view.listing.get_children()
+        a.delete_device(view.target(one))
+        self.assertEqual(view.rows[two]["state"],"离线")
+        a.gateway_dialog(view.target(two))
         self.submit_gateway(sn)
-        self.assertEqual(a.tree.selection(),(two,))
-        self.assertEqual(a.current_target()[0]["name"],"1")
+        self.assertEqual(view.listing.selection(),(two,))
+        self.assertEqual(view.target(two)["name"],"1")
 
     def test_gateway_drag(self):
         a=self.a
@@ -287,76 +285,145 @@ class RequestTests(unittest.TestCase):
         a.refresh()
         self.reply("123456789","callack",point_table_id={"v":"6"})
         tree=self.show_drag_tree()
-        tree.item("g:0",open=True)
-        tree.selection_set("d:0:1")
-        a.select()
-        selected=a.devices[0]
-        _,top,_,height=tree.bbox("g:2")
+        _,top,_,height=tree.bbox("2")
         end=top+height-5
-        tree.event_generate("<Button-1>",x=60,y=tree.bbox("g:0")[1]+10)
+        tree.event_generate("<Button-1>",x=60,y=tree.bbox("0")[1]+10)
         tree.event_generate("<B1-Motion>",x=60,y=end)
         a.save.assert_not_called()
-        self.assertTrue(a.drop_line.place_info())
+        self.assertTrue(a.overview.drop_line.place_info())
         tree.event_generate("<ButtonRelease-1>",x=60,y=end)
         a.save.assert_called_once_with(a.devices)
         self.assertEqual([d["sn"] for d in a.devices[:4]],["2","1","0","3"])
-        self.assertEqual(tree.get_children("p:未分组")[:3],("g:2","g:0","g:3"))
-        self.assertEqual(tree.selection(),("d:0:1",))
-        self.assertIs(a.devices[a.selected],selected)
-        self.assertTrue(tree.item("g:0","open"))
-        self.assertFalse(a.drop_line.place_info())
+        self.assertEqual(tree.get_children()[:3],("2","0","3"))
+        self.assertEqual(tree.selection(),("0",))
+        self.assertFalse(a.overview.drop_line.place_info())
         a.call.assert_not_called()
 
     def test_gateway_click_and_cancelled_drag(self):
         a=self.a
         tree=self.show_drag_tree()
-        y=tree.bbox("g:3")[1]+10
+        y=tree.bbox("3")[1]+10
         tree.event_generate("<Button-1>",x=60,y=y)
         tree.event_generate("<B1-Motion>",x=60,y=y+2)
         tree.event_generate("<ButtonRelease-1>",x=60,y=y+2)
-        a.call.assert_called_once_with()
-        self.assertTrue(tree.item("g:3","open"))
-        self.assertEqual(a.selected_sn,"3")
-        before=tree.get_children("p:未分组")
+        self.assertEqual(tree.selection(),("3",))
+        before=tree.get_children()
         a.save.return_value=False
-        for i,end in enumerate((tree.bbox("p:未分组")[1]+10,tree.bbox("g:0")[1]+5),1):
+        for i,end in enumerate((5,tree.bbox("0")[1]+5),1):
             tree.event_generate("<Button-1>",x=60,y=y,time=i*1000)
             tree.event_generate("<B1-Motion>",x=60,y=end)
             tree.event_generate("<ButtonRelease-1>",x=60,y=end)
         a.save.assert_called_once()
         self.assertEqual(a.save.call_args.args[0][0]["sn"],"3")
-        self.assertEqual(tree.get_children("p:未分组"),before)
+        self.assertEqual(tree.get_children(),before)
         self.assertEqual(a.devices[0]["sn"],"0")
-        a.call.assert_called_once_with()
+        a.call.assert_not_called()
 
     def test_rename_project(self):
         a=self.a
         for d in a.devices[:2]:d["project"]="西安"
         a.refresh()
-        a.tree.item("p:西安",open=True)
-        a.tree.selection_set("p:西安")
-        a.select()
+        a.show_project("西安")
         for invalid in ("","未分组"):
-            self.assertFalse(a.rename_project("p:西安",invalid,a.root))
+            self.assertFalse(a.save_project("西安",invalid,a.root))
         a.save.return_value=False
-        self.assertFalse(a.rename_project("p:西安","新项目",a.root))
+        self.assertFalse(a.save_project("西安","新项目",a.root))
         self.assertEqual(a.devices[0]["project"],"西安")
         a.save.return_value=True
-        self.assertTrue(a.rename_project("p:西安","新项目",a.root))
+        self.assertTrue(a.save_project("西安","新项目",a.root))
         self.assertEqual(a.overview.project,"新项目")
         self.assertEqual(list(a.overview.rows),["0","1"])
         self.assertEqual(a.tree.selection(),("p:新项目",))
-        self.assertTrue(a.tree.item("p:新项目","open"))
-        self.assertEqual(a.tree.get_children("p:新项目"),("g:0","g:1"))
         self.assertFalse(a.tree.exists("p:西安"))
-        self.assertEqual(a.tree.parent("g:2"),"p:未分组")
         self.assertEqual(a.devices[1]["project"],"新项目")
+
+    def test_project_delete_confirmations(self):
+        a=self.a
+        view=self.show_overview()
+        a.send_request("0","s2","call",{},"gateway_read","查询")
+        a.send_request("4","s2","call",{},"gateway_read","查询")
+        confirm=self.box.askyesno
+        for step in (1,2,3):
+            confirm.reset_mock()
+            confirm.side_effect=[True]*(step-1)+[False]
+            a.delete_project()
+            self.assertEqual(confirm.call_count,step)
+            self.assertTrue(all(c.kwargs["default"]=="no" for c in confirm.call_args_list))
+            a.save.assert_not_called()
+            self.assertEqual(len(a.devices),30)
+        confirm.side_effect=[True]*6
+        a.save.return_value=False
+        a.delete_project()
+        self.assertEqual(view.project,"西安")
+        self.assertEqual(len(a.devices),30)
+        self.assertEqual(len(a.pending),2)
+        a.mqtt.reconnect_subscribe.assert_not_called()
+        a.save.return_value=True
+        a.delete_project()
+        self.assertEqual(len(a.devices),27)
+        self.assertEqual(a.projects,["未分组"])
+        self.assertEqual(a.current_project,"未分组")
+        self.assertEqual([r["sn"] for r in a.pending.values()],["4"])
+        a.mqtt.reconnect_subscribe.assert_called_once()
+        self.assertFalse(a.tree.exists("p:西安"))
+
+    def test_gateway_context_menu_and_project_return(self):
+        a=self.a
+        a.devices[2]["project"]="西安"
+        a.refresh()
+        tree=self.show_drag_tree()
+        view=a.overview
+        tree.selection_set("0")
+        # 右键目标与之前选中的行不同，两个操作都必须绑定到鼠标下的网关。
+        event=Mock(y=tree.bbox("3")[1]+8,x_root=1,y_root=1)
+        with patch.object(view.menu,"tk_popup"),patch.object(a,"gateway_dialog") as edit:
+            view.gateway_menu(event)
+            self.assertEqual(tree.selection(),("3",))
+            tree.selection_set("1")
+            view.menu.invoke(0)
+            edit.assert_called_once_with(a.devices[3])
+            self.box.askyesno.return_value=False
+            view.menu.invoke(1)
+            self.assertEqual(len(a.devices),30)
+            self.box.askyesno.return_value=True
+            view.menu.invoke(1)
+        self.assertNotIn("3",view.rows)
+        self.assertIn("1",view.rows)
+        self.assertEqual(a.current_project,"未分组")
+        a.show_gateway(a.devices[0])
+        a.back_button.invoke()
+        self.assertEqual(view.project,"未分组")
+        a.tree.event_generate("<Button-1>",x=40,y=a.tree.bbox("p:西安")[1]+10)
+        self.assertEqual(view.project,"西安")
+        self.assertEqual(tree.get_children(),("2",))
+
+    def test_empty_project_lifecycle(self):
+        a=self.a
+        self.assertTrue(a.save_project(None,"新项目",a.root))
+        self.assertEqual(a.overview.project,"新项目")
+        self.assertFalse(a.overview.rows)
+        a.gateway_dialog()
+        self.submit_gateway("A111111111111111")
+        self.assertEqual(a.devices[-1]["project"],"新项目")
+        self.assertEqual(len(a.overview.rows),1)
+        a.delete_device(a.devices[-1])
+        self.assertTrue(a.tree.exists("p:新项目"))
+        self.assertFalse(a.overview.rows)
+        self.assertTrue(a.save_project("新项目","空项目",a.root))
+        a.delete_project()
+        a.delete_project()
+        self.assertEqual(a.projects,[])
+        self.assertEqual(a.devices,[])
+        self.assertFalse(a.tree.get_children())
+        self.assertIsNone(a.current_project)
+        self.assertIsNone(a.overview.project)
+        self.assertTrue(a.save_project(None,"恢复",a.root))
+        self.assertEqual(a.overview.project,"恢复")
 
     def test_acrel_meter(self):
         a=self.a
         self.reply("123456789","callack",point_table_id={"v":"8"})
-        a.tree.selection_set("d:0:1")
-        a.select()
+        a.device_button.invoke()
         values=dict(energy_forward_raw="58.66",pt_ratio="1",ct_ratio="1",energy_forward_active="58.66",
                     power_active_total="12.619",voltage_a="231.4",current_a="21.56",
                     power_active_a="4.303",power_active_b="4.13",power_active_c="4.185",frequency="50.03")
@@ -371,8 +438,7 @@ class RequestTests(unittest.TestCase):
     def test_huanyu_meter(self):
         a=self.a
         self.reply("123456789","callack",point_table_id={"v":"9"})
-        a.tree.selection_set("d:0:1")
-        a.select()
+        a.device_button.invoke()
         values=dict(p="-1234",energy_total_raw="62657525",energy_total_active="626575.25",
                     energy_forward_raw="1234",energy_reverse_raw="50",
                     pt_ratio="10",ct_ratio="20",energy_forward_active="12.34",
@@ -407,8 +473,7 @@ class RequestTests(unittest.TestCase):
     def test_pt2_hide_duplicate_temperatures(self):
         a = self.a
         self.reply("123456789", "callack", point_table_id={"v":"2"})
-        a.tree.selection_set("d:0:1")
-        a.select()
+        a.device_button.invoke()
         temps = dict(cool_set_temp="12", heat_set_temp="33", ambient_temp="4",
                      outlet_temp="-32700", return_temp="32")
         hidden = {tag + "_up" for tag in temps}
@@ -419,7 +484,7 @@ class RequestTests(unittest.TestCase):
         self.assertTrue(hidden.issubset(a.devices[0]["attached"]["1"]["points"]))
         self.assertEqual(list(a.point_widgets), [tag for tag, _, _ in a.point_tables[2] if tag not in hidden])
         self.assertEqual(len(a.point_widgets), 17)
-        self.assertIn("17 点", a.tree.item("d:0:1", "values"))
+        self.assertEqual(len(a.point_widgets),17)
         self.assertIn("点位数量 17", a.meta["text"])
         for tag, value in temps.items():
             label, _, _, entry, _ = a.point_widgets[tag]
@@ -429,8 +494,7 @@ class RequestTests(unittest.TestCase):
     def test_live_view(self):
         a=self.a
         self.reply("123456789","callack",point_table_id={"v":"2"})
-        a.tree.selection_set("d:0:1")
-        a.select()
+        a.device_button.invoke()
         def report(v):
             a.message("/d/0",{"t":"real","d":{"1":{"cool_set_temp":{"v":v},"heat_set_temp":{"v":v}}}},"test")
         report("12")
@@ -479,7 +543,7 @@ class RequestTests(unittest.TestCase):
         self.reply("123456789","callack",ip={"v":"old"},fw={"v":"old"},point_table_id={"v":"6"})
         a.devices[0]["last_seen"]=1
         a.check_online()
-        self.assertFalse(a.tree.exists("d:0:1"))
+        self.assertEqual(a.device_button["state"],"disabled")
         a.message("/d/0",{"t":"real","d":{"1":{"temp":{"v":"400"}}}},"test")
         for key in ("ip","fw","sys_need_reboot","sys_last_error"):
             self.assertEqual(a.fields[key]["text"],"—")
@@ -495,15 +559,13 @@ class RequestTests(unittest.TestCase):
             a.message("/d/"+sn,{"t":"real","d":{"1":{"test":{"v":sn}}}},"test")
         for i in range(30):
             sn=str(i)
-            self.assertEqual(a.tree.get_children("g:"+sn),("d:"+sn+":1",))
-            a.tree.selection_set("d:"+sn+":1")
-            a.select()
+            a.show_gateway(a.devices[i])
+            a.device_button.invoke()
             label,_,_,entry,_=a.point_widgets["test"]
             self.assertEqual(label["text"],sn)
             self.assertIsNone(entry)
             a.write_point(sn,"test","123")
-            a.tree.selection_set("g:"+sn)
-            a.select()
+            a.device_button.invoke()
             self.assertEqual(a.fields["ip"]["text"],"ip"+sn)
         a.mqtt.publish.assert_not_called()
 
@@ -551,9 +613,8 @@ class RequestTests(unittest.TestCase):
         for data in (dict(run_state_fb="1",fault_alarm="0",onoff_src_stat="1",onoff_cmd="0"),
                      dict(freq_fb="4980",freq_sp="5000")):
             a.message("/d/0",{"t":"change","d":{"1":{k:{"v":v} for k,v in data.items()}}},"")
-        self.assertEqual(a.tree.get_children("g:0"),("d:0:1",))
-        a.tree.selection_set("d:0:1")
-        a.select()
+        self.assertEqual(a.device_button["state"],"normal")
+        a.device_button.invoke()
         self.assertEqual(len(a.point_widgets),6)
         self.assertEqual(a.point_widgets["freq_sp"][0]["text"],"5000")
         self.assertEqual(a.point_widgets["run_state_fb"][0]["text"],"1")
@@ -566,8 +627,7 @@ class RequestTests(unittest.TestCase):
         a.mqtt.publish.reset_mock()
         a.write_point("0","freq_sp","4500")
         a.mqtt.publish.assert_not_called()
-        a.tree.selection_set("g:1")
-        a.select()
+        a.show_gateway(a.devices[1])
         self.assertFalse(a.fields["local_sample_ms"].winfo_manager())
         self.assertTrue(a.fields["write_through_en"].winfo_manager())
 
@@ -583,9 +643,8 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(packet, {"point_table_id":"11", "mid":packet["mid"]})
         self.reply("123456789", "change", point_table_id={"v":"11"}, meter_index={"v":"7"})
         self.assertEqual(a.fields["point_table_id"]["text"], caption)
-        self.assertIn("180GMC", a.tree.item("d:0:1", "text"))
-        a.tree.selection_set("d:0:1")
-        a.select()
+        self.assertIn("180GMC",a.device_name(a.devices[0],11))
+        a.device_button.invoke()
         widgets = a.point_widgets
         self.assertEqual(len(widgets), 15)
         commands = {"power_on_cmd","power_off_cmd","reset_cmd"}
