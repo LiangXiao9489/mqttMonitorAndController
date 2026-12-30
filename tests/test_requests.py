@@ -152,13 +152,15 @@ class RequestTests(unittest.TestCase):
         view=self.show_overview()
         for sn,csq,fw in (("0","9","v1"),("1","20","v2"),("2","99","v1")):
             self.reply("123456789","callack",sn=sn,csq={"v":csq},fw={"v":fw},point_table_id={"v":6})
-        view.sort("csq")
-        self.assertEqual(view.listing.get_children(),("1","0","2"))
-        view.sort("csq")
-        self.assertEqual(view.listing.get_children(),("0","1","2"))
+        for col,label,_ in view.columns:
+            self.assertFalse(view.listing.heading(col,"command"),label)
+        view.move_gateway("2",0)
+        self.reply(1,"change",sn="2",csq={"v":"13"})
+        self.assertEqual(view.listing.get_children(),("2","0","1"))
         view.filters["fw"][0].set("v1")
         view.filters["table"][0].set(view.rows["0"]["table"])
         view.render()
+        self.assertEqual(view.listing.get_children(),("2","0"))
         self.reply(2,"change",sn="2",point_table_id={"v":9999})
         self.assertEqual(view.listing.get_children(),("0",))
         with tempfile.TemporaryDirectory() as folder:
@@ -169,7 +171,7 @@ class RequestTests(unittest.TestCase):
                 rows=list(csv.DictReader(file))
             self.assertEqual([(r["项目"],r["SN"]) for r in rows],[("西安","0")])
         view.cards["全部"].invoke()
-        self.assertEqual(len(view.visible_rows),3)
+        self.assertEqual(view.listing.get_children(),("2","0","1"))
         a.show_project("未分组")
         self.assertEqual(len(view.visible_rows),27)
         self.assertNotIn("0",view.rows)

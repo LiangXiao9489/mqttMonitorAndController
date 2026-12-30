@@ -947,7 +947,7 @@ class ProjectOverview(tk.Frame):
         self.listing=ttk.Treeview(panel,columns=[c[0] for c in self.columns],show="headings",
                                   selectmode="browse",height=6)
         for col,label,width in self.columns:
-            self.listing.heading(col,text=label,anchor="w",command=lambda key=col:self.sort(key))
+            self.listing.heading(col,text=label,anchor="w")
             self.listing.column(col,width=width,minwidth=width,stretch=col in ("name","note","table"))
         for label,color in self.colors.items():self.listing.tag_configure(label,foreground=color)
         y=ttk.Scrollbar(panel,orient="vertical",command=self.listing.yview)
@@ -977,8 +977,6 @@ class ProjectOverview(tk.Frame):
         if changed:
             self.last_project=project
             self.state_filter="全部"
-            self.sort_key=None
-            self.descending=False
             for box,label in self.filters.values():box.set(label)
         self.app.split.pack_forget()
         self.pack(side="left",fill="both",expand=True)
@@ -1056,37 +1054,17 @@ class ProjectOverview(tk.Frame):
             for box,label in self.filters.values():box.set(label)
         self.render()
 
-    def sort(self,key):
-        # 同一表头依次切换正序、逆序和手工排列，信号先按强到弱。
-        if self.sort_key!=key:
-            self.sort_key=key
-            self.descending=key=="csq"
-        elif self.descending==(key=="csq"):
-            self.descending=not self.descending
-        else:self.sort_key=None
-        self.render()
-
     def render(self):
         counts=Counter(r["state"] for r in self.rows.values())
         counts["全部"]=len(self.rows)
         counts["在线"]+=counts["异常"]
         for label,button in self.cards.items():
             button.configure(text=f"{counts[label]}\n{label}",bg="#204869" if self.state_filter==label else "#112b44")
-        for col,label,_ in self.columns:
-            arrow=(" ↓" if self.descending else " ↑") if col==self.sort_key else ""
-            self.listing.heading(col,text=label+arrow)
         filters={col:box.get() for col,(box,label) in self.filters.items() if box.get()!=label}
+        # 只按名单顺序筛选，网关的相对位置由手动拖动决定。
         keys=[key for key,r in self.rows.items()
               if (self.state_filter in ("全部",r["state"]) or self.state_filter=="在线" and r["state"]=="异常")
               and all(r[col]==value for col,value in filters.items())]
-        col=self.sort_key
-        if col:
-            def value(key):
-                raw=self.rows[key][col]
-                if col=="csq":return -1 if raw=="—" else int(raw)
-                return raw
-            keys.sort(key=value,reverse=self.descending)
-            keys.sort(key=lambda k:self.rows[k][col]=="—")
         old=self.listing.get_children()
         for key in set(old)-set(keys):self.listing.delete(key)
         for key in keys:
@@ -1105,8 +1083,7 @@ class ProjectOverview(tk.Frame):
             row=self.visible_rows[selected[0]]
             text=f"{row['name']}  ·  {row['sn']}  ·  {row['note']}    |    双击查看详情，右键修改或删除"
         elif self.visible_rows:
-            order="再次点击表头切换排序" if self.sort_key else "未筛选时可拖动排序"
-            text=f"显示 {len(self.visible_rows)} / {len(self.rows)} 台    ·    双击查看详情，右键修改或删除    ·    {order}"
+            text=f"显示 {len(self.visible_rows)} / {len(self.rows)} 台    ·    双击查看详情，右键修改或删除    ·    显示全部网关时可拖动排序"
         elif not self.rows:text="当前项目还没有网关，点击「添加网关」开始配置"
         else:text="没有符合条件的网关，点击「全部」清除筛选"
         self.hint.configure(text=text,fg="#9eb8cf")
@@ -1140,7 +1117,7 @@ class ProjectOverview(tk.Frame):
         self.gateway_press=None
         if self.listing.identify_region(event.x,event.y)!="cell":return
         key=self.listing.identify_row(event.y)
-        if key and not self.sort_key and list(self.visible_rows)==list(self.rows):
+        if key and list(self.visible_rows)==list(self.rows):
             self.gateway_press=(key,event.y)
             self.gateway_dragging=False
 
@@ -1202,7 +1179,7 @@ class ProjectOverview(tk.Frame):
         return "break"
 
     def move_gateway(self,key,index):
-        if self.sort_key or list(self.visible_rows)!=list(self.rows):return
+        if list(self.visible_rows)!=list(self.rows):return
         order=self.members()
         target=self.target(key)
         if not target:return
