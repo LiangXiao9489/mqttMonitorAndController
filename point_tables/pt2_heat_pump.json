@@ -81,27 +81,27 @@
     {
       "tag": "cool_set_temp_up",
       "rw": "rw",
-      "label": "cool_set_temp_up"
+      "label": "北向制冷控制温度"
     },
     {
       "tag": "heat_set_temp_up",
       "rw": "rw",
-      "label": "heat_set_temp_up"
+      "label": "北向制热控制温度"
     },
     {
       "tag": "ambient_temp_up",
       "rw": "r",
-      "label": "ambient_temp_up"
+      "label": "北向环境温度"
     },
     {
       "tag": "outlet_temp_up",
       "rw": "r",
-      "label": "outlet_temp_up"
+      "label": "北向出水温度"
     },
     {
       "tag": "return_temp_up",
       "rw": "r",
-      "label": "return_temp_up"
+      "label": "北向回水温度"
     },
     {
       "tag": "comp1_current",

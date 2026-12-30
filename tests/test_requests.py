@@ -315,6 +315,28 @@ class RequestTests(unittest.TestCase):
                               ("-1234","-1234"),("100.01","100.01"),("—","—"),("OFF","OFF")]:
             self.assertEqual(display(raw),expected)
 
+    def test_pt2_hide_duplicate_temperatures(self):
+        a = self.a
+        self.reply("123456789", "callack", point_table_id={"v":"2"})
+        a.tree.selection_set("d:0:1")
+        a.select()
+        temps = dict(cool_set_temp="12", heat_set_temp="33", ambient_temp="4",
+                     outlet_temp="-32700", return_temp="32")
+        hidden = {tag + "_up" for tag in temps}
+        values = {tag: {"v": v, "q": "1"} for tag, v in temps.items()}
+        values.update({tag: {"v": "99", "q": "1"} for tag in hidden})
+        a.refresh_devices()
+        self.reply(list(a.pending)[-1], "callack", channel="d", **values)
+        self.assertTrue(hidden.issubset(a.devices[0]["attached"]["1"]["points"]))
+        self.assertEqual(list(a.point_widgets), [tag for tag, _, _ in a.point_tables[2] if tag not in hidden])
+        self.assertEqual(len(a.point_widgets), 17)
+        self.assertIn("17 点", a.tree.item("d:0:1", "values"))
+        self.assertIn("点位数量 17", a.meta["text"])
+        for tag, value in temps.items():
+            label, _, _, entry, _ = a.point_widgets[tag]
+            self.assertEqual(label["text"], value)
+            self.assertEqual(entry is not None, tag in ("cool_set_temp", "heat_set_temp"))
+
     def test_live_view(self):
         a=self.a
         self.reply("123456789","callack",point_table_id={"v":"2"})

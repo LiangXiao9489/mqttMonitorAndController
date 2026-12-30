@@ -69,6 +69,10 @@ def save_json(path,data):
         raise
 
 MQTT_DEVICE_ID = "1"  # 单设备模式的逻辑编号，与两侧 Modbus 地址无关
+# 点表 2 的北向温度与源点共用缓存，仅在仪表盘和点位计数中隐藏。
+PT2_HIDDEN_TAGS = {
+    "cool_set_temp_up", "heat_set_temp_up", "ambient_temp_up", "outlet_temp_up", "return_temp_up",
+}
 BASE=os.path.dirname(os.path.abspath(__file__)); CFG=os.path.join(BASE,"devices.json"); OTA_CFG=os.path.join(BASE,"ota_profile.json")
 
 def enc(n):
@@ -1281,7 +1285,10 @@ class App:
         if number is None:
             return []
         if number in self.point_tables:
-            return self.point_tables[number]
+            rows = self.point_tables[number]
+            if number == 2:
+                return [row for row in rows if row[0] not in PT2_HIDDEN_TAGS]
+            return rows
         # 未安装的点表仅展示本次上线后收到的原始字段，权限只由本地点表授予。
         points = d.get("attached", {}).get(MQTT_DEVICE_ID, {}).get("points", {})
         return [(tag, "r", tag) for tag, item in points.items()
