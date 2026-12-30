@@ -1,0 +1,13 @@
+{
+  "table_id": 12,
+  "name": "ABB（仅反馈）",
+  "version": "ABB_1.0.0",
+  "points": [
+    {
+      "tag": "freq_fb",
+      "rw": "r",
+      "label": "运行频率 0.01Hz"
+    }
+  ],
+  "kind": "vfd"
+}

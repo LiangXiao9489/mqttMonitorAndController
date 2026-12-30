@@ -106,6 +106,10 @@ def export(source, number, old):
             if seen[key]!="rw":
                 point["rw"]="r"
     result = dict(table_id=number,name=name,version=version,points=points)
+    if "kind" in meta and string(meta["kind"]) == "vfd":
+        if seen.get("freq_fb") != "r" or set(seen) - {"freq_fb","freq_sp"}:
+            raise ValueError(f"PT{number} 变频器必须提供只读频率反馈，可选频率给定")
+        result["kind"] = "vfd"
     write_only = [p["tag"] for p in points if p["rw"]=="w"]
     if write_only:
         result["unpolled"] = write_only

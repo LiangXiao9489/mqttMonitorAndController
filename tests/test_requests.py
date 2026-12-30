@@ -596,6 +596,41 @@ class RequestTests(unittest.TestCase):
         self.reply(mid,"callack",channel="d",freq_fb={"v":"123"})
         self.assertEqual(a.devices[0]["attached"]["1"]["points"]["freq_fb"]["v"],"123")
 
+    def test_ehv_vfd_selection(self):
+        a=self.a
+        self.reply("123456789","callack",point_table_id={"v":"1"},vfd_table_id={"v":"7"},
+                   active_vfd_table_id={"v":"7"},mqtt_do_en={"v":"1"})
+        a.open_gateway_config()
+        self.assertTrue(a.config_entries["point_table_id"].instate(["disabled"]))
+        combo=a.config_entries["vfd_table_id"]
+        self.assertEqual(list(combo["values"]),[a.table_caption(n) for n in (0,7,12)])
+        combo.current(2)
+        a.write_gateway()
+        packet=a.mqtt.publish.call_args.args[2]["d"]["0"]
+        self.assertEqual(packet,dict(mid=packet["mid"],vfd_table_id="12"))
+        self.reply("123456789","change",vfd_table_id={"v":"12"},sys_need_reboot={"v":"1"})
+        self.assertIn("未生效",a.fields["vfd_table_id"]["text"])
+        a.device_button.invoke()
+        self.assertEqual(len(a.point_widgets),6)
+        self.assertIsNone(a.point_widgets["freq_sp"][3])
+        self.reply("123456789","callack",active_vfd_table_id={"v":"12"},sys_need_reboot={"v":"0"})
+        self.assertEqual(len(a.point_widgets),5)
+        self.assertIn("freq_fb",a.point_widgets)
+        self.assertNotIn("freq_sp",a.point_widgets)
+        self.assertIn("ABB",a.title["text"])
+        a.mqtt.publish.reset_mock()
+        a.write_point("0","freq_sp","4500")
+        a.mqtt.publish.assert_not_called()
+        self.reply("123456789","callack",vfd_table_id={"v":0},active_vfd_table_id={"v":0})
+        self.assertEqual(set(a.point_widgets),{"run_state_fb","fault_alarm","onoff_src_stat","onoff_cmd"})
+        a.write_point("0","onoff_cmd","1")
+        a.mqtt.publish.assert_called_once()
+        a.show_gateway(a.devices[0])
+        a.open_gateway_config()
+        self.assertEqual(a.config_entries["vfd_table_id"].get(),a.table_caption(0))
+        for bad in (1,2,8,11,13,9999):
+            with self.assertRaises(ValueError):a.config_value("vfd_table_id",bad)
+
     def test_ehv_pump(self):
         a=self.a
         self.reply("123456789","callack",point_table_id={"v":"1"},meter_index={"v":"3"},
@@ -604,6 +639,7 @@ class RequestTests(unittest.TestCase):
         self.assertFalse(a.fields["write_through_en"].winfo_manager())
         a.open_gateway_config()
         self.assertNotIn("write_through_en",a.config_entries)
+        self.assertTrue(a.config_entries["vfd_table_id"].instate(["disabled"]))
         self.assertEqual(a.config_entries["u1_stopbits"].get(),"2")
         for key,value in (("mqtt_do_en","false"),("local_sample_ms","1000")):
             e=a.config_entries[key]
@@ -686,6 +722,10 @@ class RequestTests(unittest.TestCase):
         a.open_gateway_config()
         combo=a.config_entries["point_table_id"]
         self.assertEqual(combo.get(),"（6）温度传感器")
+        self.assertNotIn("vfd_table_id",a.config_entries)
+        for n in (0,1,7,12,88):
+            self.assertNotIn(a.table_caption(n),combo["values"])
+            with self.assertRaises(ValueError):a.config_value("point_table_id",n)
         a.write_gateway()
         a.mqtt.publish.assert_not_called()
         combo.current(list(combo["values"]).index("（5）德力西电表"))

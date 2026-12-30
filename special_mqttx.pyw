@@ -1496,7 +1496,7 @@ class App:
             ("上报策略",[("上报间隔（分钟）","upload_interval_min"),("变化检测（秒）","change_check_sec"),("定时上报","report_real_enable"),("变化上报","report_change_enable"),("写穿透","write_through_en")])]
         self.config_groups=groups[2:]
         self.ehv_groups=self.config_groups[:2]+[
-            (groups[4][0],groups[4][1]+[("本地采样（毫秒）","local_sample_ms")]),
+            (groups[4][0],groups[4][1]+[("变频器点表","vfd_table_id"),("本地采样（毫秒）","local_sample_ms")]),
             (groups[5][0],groups[5][1][:-1]+[("MQTT 写使能","mqtt_do_en")])]
         self.ehv_rows={}
         grid.columnconfigure(0,weight=1,uniform="cards")
@@ -1507,7 +1507,8 @@ class App:
             card.columnconfigure(1,weight=1)
             tk.Label(card,text=group,font=("Microsoft YaHei UI",11,"bold"),anchor="w",
                      bg="#11283e",fg="#62daff",padx=13,pady=6).grid(row=0,column=0,columnspan=2,sticky="ew")
-            if i>=4:items=items+[self.ehv_groups[i-2][1][-1]]
+            if i==4:items=self.ehv_groups[2][1]
+            if i==5:items=items+[self.ehv_groups[3][1][-1]]
             for row,(label,key) in enumerate(items,1):
                 card.rowconfigure(row,weight=1)
                 tk.Label(card,text=label,font=("Microsoft YaHei UI",9),fg="#99b3ce",bg="#0d1b2d").grid(
@@ -1517,9 +1518,9 @@ class App:
                 value.grid(row=row,column=1,sticky="ew",padx=(0,13),pady=4)
                 value.bind("<Configure>",lambda e:e.widget.configure(wraplength=max(1,e.width-4)))
                 self.fields[key]=value
-                if key in ("local_sample_ms","mqtt_do_en","write_through_en"):
+                if key in ("local_sample_ms","mqtt_do_en","write_through_en","vfd_table_id"):
                     self.ehv_rows[key]=(card,row,card.grid_slaves(row=row))
-        self.gateway_keys=tuple(self.fields)+TRACE_KEYS
+        self.gateway_keys=tuple(self.fields)+TRACE_KEYS+("active_vfd_table_id",)
         self.gateway_editor=tk.Frame(right,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1)
         self.gateway_entries={}
         editor_groups=[
@@ -1630,11 +1631,39 @@ class App:
             return None
         return number if number > 0 and number != 9999 else None
 
+    def vfd_numbers(self):
+        return sorted(n for n, meta in self.table_metadata.items()
+                      if 2 <= n <= 99 and meta.get("kind") == "vfd")
+
+    def epm_numbers(self):
+        return sorted(n for n in self.point_tables if 2 <= n <= 99
+                      and self.table_metadata[n].get("kind") != "vfd")
+
+    @staticmethod
+    def active_vfd(d):
+        # 旧固件只报告点表 1，等价于日业。新固件重启前仍按运行型号显示。
+        try:return int(str(d.get("active_vfd_table_id",d.get("vfd_table_id",7))))
+        except ValueError:return -1
+
     def point_rows(self, d, number):
         if number is None:
             return []
         if number in self.point_tables:
             rows = self.point_tables[number]
+            if number == 1:
+                active = self.active_vfd(d)
+                base = [r for r in rows if r[0] not in ("freq_fb","freq_sp")]
+                if active < 0:
+                    return []
+                if active not in self.vfd_numbers():
+                    return base
+                drive = self.point_tables[active]
+                if str(active) != str(d.get("vfd_table_id",active)):
+                    drive = [(t,"r",label) for t,_,label in drive]
+                return base + drive
+            if number in self.vfd_numbers():
+                # 老 EPM 若仍上报独立变频器，只供查看，不授予组合表的写权限。
+                return [(t,"r",label) for t,_,label in rows]
             if number == 2:
                 return [row for row in rows if row[0] not in PT2_HIDDEN_TAGS]
             return rows
@@ -1647,7 +1676,10 @@ class App:
         if number not in self.point_tables:
             return f"点表 {number}（只读）"
         name = self.table_metadata[number]["name"]
-        return name + " " + str(d.get("meter_index") or "—")
+        title = name + " " + str(d.get("meter_index") or "—")
+        if number == 1:
+            title += " · " + self.table_caption(self.active_vfd(d))
+        return title
 
     def refresh(self, sn=None):
         if sn is None:
@@ -1779,9 +1811,12 @@ class App:
                 elif tag=="sys_last_error":
                     error=str(d.get(tag,"") or "")
                     value,color=(error,"#ff6b7a") if error else ("无错误","#4fe0a2")
-                elif tag=="point_table_id" and value.isascii() and value.isdigit() and len(value)<=5:
+                elif tag in ("point_table_id","vfd_table_id") and value.isascii() and value.isdigit() and len(value)<=5:
                     if value=="9999":color="#ff6b7a"
                     value=self.table_caption(int(value))
+                    if tag=="vfd_table_id" and str(self.active_vfd(d))!=str(d[tag]):
+                        value+="（未生效）"
+                        color="#ffc562"
                 self.update_label(widget,value,color)
         else:
             dev=d.get("attached",{}).get(self.selected_dev,{})
@@ -1815,7 +1850,10 @@ class App:
         if dev_id is None:return
         fallback = table_id is not None and table_id not in self.point_tables
         self.points_title.configure(
-            text=f"点表 {table_id} 未安装 · 通用只读模式" if fallback else "设备点位仪表盘",
+            text=f"点表 {table_id} 未安装 · 通用只读模式" if fallback else
+                 "设备点位仪表盘 · 当前变频器不支持频率给定" if table_id==1 and
+                 any(t=="freq_fb" for t,_,_ in order) and not any(t=="freq_sp" for t,_,_ in order)
+                 else "设备点位仪表盘",
             fg="#ffc857" if fallback else "#e7f0fb")
         if fallback and not order:
             tk.Label(self.points_frame, text="等待设备上报，也可以点击下方“读取设备全量”。",
@@ -1874,7 +1912,7 @@ class App:
         gateway = next((d for d in self.devices if d["sn"] == sn), None)
         number = self.device_table(gateway) if gateway else None
         if not any(key == tag and rw in ("rw", "w")
-                   for key, rw, _ in self.point_tables.get(number, ())):
+                   for key, rw, _ in self.point_rows(gateway,number)):
             return messagebox.showwarning("无法写入", "当前网关离线或点表未授权写入该点位。")
         value=self.normalize_value(value)
         if number==11:
@@ -1946,13 +1984,17 @@ class App:
                                       default="cancel",icon="warning") and self.valid_target(target)
 
     def table_caption(self,number):
+        if number==0:return "（0）仅本机 DI/DO"
+        if number==-1:return "数据业务未启动"
         name="未配置" if number==9999 else self.table_metadata.get(number,{}).get("name","未安装")
         return f"（{number}）{name}"
 
-    def table_picker(self,parent,current):
-        fixed=current=="1"
-        numbers=[1] if fixed else sorted(n for n in self.point_tables if 2<=n<=99)+[9999]
-        self.table_choices={self.table_caption(n):str(n) for n in numbers}
+    def table_picker(self,parent,current,tag):
+        vfd=tag=="vfd_table_id"
+        fixed=not vfd and current=="1"
+        numbers=([0]+self.vfd_numbers() if vfd else
+                 [1] if fixed else self.epm_numbers()+[9999])
+        choices={self.table_caption(n):str(n) for n in numbers}
         bg,fg="#071625","#e7f0fb"
         style="PointTable.TCombobox"
         self.style.configure(style,fieldbackground=bg,background=bg,foreground=fg,
@@ -1963,12 +2005,13 @@ class App:
         for option,color in (("background",bg),("foreground",fg),
                              ("selectBackground","#266fbd"),("selectForeground","white")):
             self.root.option_add("*tablepicker*Listbox."+option,color)
-        picker=ttk.Combobox(parent,name="tablepicker",style=style,values=list(self.table_choices),width=24,
+        picker=ttk.Combobox(parent,name="tablepicker",style=style,values=list(choices),width=24,
                             state="disabled" if fixed else "readonly")
-        caption=next((k for k,v in self.table_choices.items() if v==current),None)
+        caption=next((k for k,v in choices.items() if v==current),None)
         if caption is None:
             caption=f"（{current}）未安装" if current else "尚未读取"
-            self.table_choices[caption]=current
+            choices[caption]=current
+        picker.table_choices=choices
         picker.set(caption)
         picker.pack(fill="x",pady=4)
         return picker
@@ -1990,14 +2033,17 @@ class App:
         if tag.endswith("_parity"):
             if text.upper() not in ("N","E","O"):raise ValueError("校验位应为 N、E 或 O")
             return text.upper()
+        if tag in ("vfd_table_id","point_table_id"):
+            allowed=[0]+self.vfd_numbers() if tag=="vfd_table_id" else self.epm_numbers()+[9999]
+            if not re.fullmatch("[0-9]{1,5}",text) or int(text) not in allowed:
+                raise ValueError("请选择该板型支持的已安装点表")
+            return str(int(text))
         ranges={"upload_interval_min":(1,60),"change_check_sec":(1,60),"local_sample_ms":(100,10000),
-                "point_table_id":(2,99),"up_slave_addr":(1,247),"meter_index":(1,32),
+                "up_slave_addr":(1,247),"meter_index":(1,32),
                 "baudrate":(1200,115200),"databits":(5,8),"stopbits":(1,2),"reply_delay_ms":(0,2000)}
         low,high=ranges[re.sub(r"^u[12]_","",tag)]
-        if tag=="point_table_id" and text=="9999":return text
         if not re.fullmatch("[0-9]{1,10}",text) or not low<=int(text)<=high:
-            extra="，或 9999（未配置）" if tag=="point_table_id" else ""
-            raise ValueError(f"请输入 {low} 至 {high} 的整数{extra}")
+            raise ValueError(f"请输入 {low} 至 {high} 的整数")
         return str(int(text))
 
     def config_comparison(self,tag,raw):
@@ -2014,7 +2060,11 @@ class App:
             if tag=="project_id" and (tag not in d or entry["state"]=="disabled"):continue
             original=self.config_original[tag]
             raw=entry.get()
-            if tag=="point_table_id":raw=self.table_choices[raw]
+            if tag in ("point_table_id","vfd_table_id"):
+                if entry.instate(["disabled"]):continue
+                if entry.table_choices.get(raw,"")!=original and (tag=="vfd_table_id") != self.is_ehv(d):
+                    return messagebox.showwarning("板型已变化","请重新读取网关参数并打开配置窗口。")
+                raw=entry.table_choices.get(raw,"")
             if tag=="project_id":
                 if raw==original:continue
             elif self.config_comparison(tag,raw)==original:continue
@@ -2078,9 +2128,12 @@ class App:
                     row=row,column=0,sticky="w",padx=(10,4),pady=2)
                 box=tk.Frame(card,bg="#0d1b2d")
                 box.grid(row=row,column=1,sticky="e",padx=(0,10),pady=2)
-                if tag=="point_table_id":
-                    if ehv:self.config_original[tag]="1"
-                    ent=self.table_picker(box,self.config_original[tag])
+                if tag in ("point_table_id","vfd_table_id"):
+                    if tag=="point_table_id" and ehv:self.config_original[tag]="1"
+                    ent=self.table_picker(box,self.config_original[tag],tag)
+                    if tag=="vfd_table_id" and tag not in d:
+                        ent.set("未读取或旧固件")
+                        ent.configure(state="disabled")
                     ent.configure(font=("Microsoft YaHei UI",9),justify="right",width=23)
                     ent.pack_configure(pady=0)
                 else:
@@ -2094,6 +2147,7 @@ class App:
                         ent.configure(state="disabled",disabledforeground="#99b3ce",disabledbackground="#071625")
                 self.config_entries[tag]=ent
         hint="所属项目 ID 重启后生效。填 needSetProjectId 可停用 B，恢复出厂也会清除项目。"
+        if ehv:hint="变频器换表会重设 U1，重启生效。0 仅使用本机 IO，ABB 暂无频率给定。"
         tk.Label(win,text=hint,bg="#07111f",fg="#ffc562").pack(anchor="w",padx=13)
         buttons=tk.Frame(win,bg="#07111f");buttons.pack(fill="x",padx=13,pady=9)
         tk.Button(buttons,text="写入网关参数",command=self.write_gateway,bg="#266fbd",fg="white",font=("Microsoft YaHei UI",9),relief="flat",padx=12,pady=7).pack(side="left",padx=(0,8))
@@ -2433,6 +2487,7 @@ class App:
                 waiting=any(r["sn"]==sn and r["kind"]=="gateway_read" for r in self.pending.values())
                 if not waiting and not (ack=="callack" and req and req["kind"]=="error_read"):
                     self.set_gateway_status(sn,"网关参数已更新 · "+time.strftime("%H:%M:%S"),"#4fe0a2")
+            old_vfd=self.active_vfd(d)
             old_table=str(d.get("point_table_id", ""))
             for tag,item in body.items():
                 if tag in self.gateway_keys and isinstance(item,dict) and "v" in item:
@@ -2443,7 +2498,7 @@ class App:
                 supported=all(k in body for k in TRACE_KEYS) and d.get("modbus_trace_port") in ("u1","u2","both")
                 self.trace_notice(sn,"已读取网关抓包配置" if supported else "网关未返回有效抓包参数，请检查固件版本",not supported)
             new_table=str(d.get("point_table_id", ""))
-            if old_table and new_table and old_table!=new_table:
+            if old_table and new_table and (old_table!=new_table or old_vfd!=self.active_vfd(d)):
                 for attached in d.get("attached",{}).values():attached["points"]={}
         self.event(topic,raw)
         self.refresh_live_view(sn)
