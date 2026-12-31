@@ -24,3 +24,13 @@ def normalize_value(value):
     if text == "false":
         return "0"
     return str(value).strip()
+
+
+def gateway_warnings(device, duplicate):
+    """项目总览与自动补读共用的网关告警条件。"""
+    notes = ["SN 重复"] if duplicate else []
+    if device.get("sys_last_error"):
+        notes.append("最近错误 " + str(device["sys_last_error"]))
+    if normalize_value(device.get("sys_need_reboot")) == "1":
+        notes.append("需要重启")
+    return notes

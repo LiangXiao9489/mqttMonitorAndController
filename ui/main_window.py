@@ -6,6 +6,7 @@ from collections import deque
 from tkinter import messagebox, simpledialog, ttk
 
 from core import storage
+from core.device_reads import DeviceReadQueue
 from core.mqtt_client import IotSubscription, MQTTGroup, iot_topic
 from core.point_table import MQTT_DEVICE_ID, PointCatalog
 from core.request_manager import RequestManager
@@ -69,6 +70,7 @@ class MainWindow(ProjectManagerMixin, GatewayConfigMixin, DevicePanelMixin, OtaM
         self.ota_verify_ok = False
         self.root.after(20, self.drain_ui)
         self.requests = RequestManager(root, self.request_timeout)
+        self.device_reads = DeviceReadQueue(root, self.start_device_read)
         self.build()
         self.root.protocol("WM_DELETE_WINDOW", self.close_main)
         self.mqtt = MQTTGroup(self)
@@ -272,7 +274,8 @@ class MainWindow(ProjectManagerMixin, GatewayConfigMixin, DevicePanelMixin, OtaM
             # 删除整条消息及后面的两行分隔符，保留多行 JSON 的完整性。
             self.log.delete("1.0", f"{self.log_lines.popleft()+3}.0")
         self.log.configure(state="disabled")
-        self.log.see("end")
+        # 总览中隐藏的日志框可能只有 1 像素宽。see 会逐字符计算长报文折行。
+        self.log.yview_moveto(1.0)
         if a == "broker":
             if "已连接" in b:
                 self.status.configure(text="● 已连接 MQTT 服务器", fg="#4fe0a2")
@@ -453,7 +456,10 @@ class MainWindow(ProjectManagerMixin, GatewayConfigMixin, DevicePanelMixin, OtaM
         return self.requests.pending
 
     def send_request(self, sn, prefix, command, values, kind, label):
-        return self.requests.send(self.mqtt.publish, sn, prefix, command, values, kind, label)
+        mid = self.requests.send(self.mqtt.publish, sn, prefix, command, values, kind, label)
+        if kind == "device_read":
+            self.device_reads.cancel_queued(sn)
+        return mid
 
     def end_request(self, mid):
         return self.requests.end_request(mid)
@@ -474,6 +480,9 @@ class MainWindow(ProjectManagerMixin, GatewayConfigMixin, DevicePanelMixin, OtaM
         if kind == "startup":
             return
         text = f"{req['label']}超时（10 秒无应答）"
+        if kind == "auto_device_read":
+            self.event("timeout", sn + " " + text)
+            return
         if kind in ("trace_set", "trace_read"):
             self.trace_notice(sn, text, True)
             self.event("timeout", sn + " " + text)
@@ -574,6 +583,7 @@ class MainWindow(ProjectManagerMixin, GatewayConfigMixin, DevicePanelMixin, OtaM
         self.render_detail()
 
     def forget_gateway(self, sn):
+        self.device_reads.watch(sn, None)
         if sn in self.diagnostics:
             self.diagnostics[sn].destroy()
         if sn in self.iot_windows:

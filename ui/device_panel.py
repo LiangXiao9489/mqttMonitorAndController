@@ -1,7 +1,9 @@
+import threading
 import tkinter as tk
 from tkinter import ttk
 
 from core.point_table import MQTT_DEVICE_ID, display_point_value, gmc_reading
+from core.utils import gateway_warnings, normalized_sn
 
 
 class DevicePanelMixin:
@@ -228,6 +230,61 @@ class DevicePanelMixin:
             self.send_request(d["sn"], "s", "call", {"ts": []}, "device_read", "读取设备全量")
         except Exception as e:
             self.dialogs.showerror("读取失败", str(e))
+
+    def _device_read_target(self, device):
+        number = self.catalog.device_table(device)
+        if number not in self.catalog.tables:
+            return None
+        duplicate = normalized_sn(device["sn"]) in self.duplicate_sns
+        if gateway_warnings(device, duplicate):
+            return None
+        return number, self.catalog.active_vfd(device) if number == 1 else None
+
+    def track_device_read(self, device):
+        sn = device["sn"]
+        target = self._device_read_target(device)
+        previous = self.device_reads.waiting.get(sn)
+        if previous is not None and previous != target:
+            # 旧点表或上一次上线的迟到回包不能回填当前设备。
+            for mid, req in list(self.pending.items()):
+                if req["sn"] == sn and req["kind"] == "auto_device_read":
+                    self.end_request(mid)
+        if target is not None and self.catalog.device_points(device):
+            # 首次主动上报可免去排队中的查询。已发出的全量读取仍要接收剩余点位。
+            self.device_reads.cancel_queued(sn)
+            return
+        self.device_reads.watch(sn, target)
+
+    def start_device_read(self, sn, target):
+        device = next((d for d in self.devices if d["sn"] == sn), None)
+        if device is None or self._device_read_target(device) != target or self.catalog.device_points(device):
+            return False
+        try:
+            mid = self.requests.send(
+                self._publish_device_read, sn, "s", "call", {"ts": []}, "auto_device_read", "自动读取设备全量"
+            )
+        except Exception as exc:
+            self.event("read", sn + " 自动读取设备失败：" + str(exc))
+            return False
+        return mid is not None
+
+    def _publish_device_read(self, sn, prefix, payload):
+        # 仅网络写入在后台执行。请求匹配、定时器及界面操作留在主线程。
+        mid = str(payload["d"][MQTT_DEVICE_ID]["mid"])
+
+        def publish():
+            try:
+                self.mqtt.publish(sn, prefix, payload)
+            except Exception as exc:
+                self.post(0, self._device_read_failed, sn, mid, str(exc))
+            finally:
+                self.post(0, self.device_reads.sent)
+
+        threading.Thread(target=publish, daemon=True).start()
+
+    def _device_read_failed(self, sn, mid, reason):
+        if self.end_request(mid):
+            self.event("read", sn + " 自动读取设备失败：" + reason)
 
     def handle_device_report(self, d, ack, body, req):
         if ack in ("callack", "real", "change"):

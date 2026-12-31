@@ -96,6 +96,12 @@ class ProjectManagerMixin:
                         d[key] = matches[0][key]
                     else:
                         d.pop(key, None)
+        # 设备上报可能来自未打开的项目，补读不依赖总览是否可见。
+        for device in self.devices:
+            if sn is None or device["sn"] == sn:
+                self.track_device_read(device)
+                if sn is not None:
+                    break
         self.overview.refresh(sn)
 
     def project_click(self, event):

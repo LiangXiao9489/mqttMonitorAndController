@@ -40,6 +40,13 @@ class RequestManagerTests(unittest.TestCase):
         self.assertEqual(len(self.requests.pending), 4)
         self.assertEqual(self.requests.match_reply("A", "d2", "callack", {"mid": manual}), (False, None))
 
+    def test_auto_read_does_not_replace_manual_device_query(self):
+        manual = self.read("A", "s", "device_read")
+        self.assertIsNone(self.read("A", "s", "auto_device_read"))
+        self.assertEqual(list(self.requests.pending), [str(manual)])
+        self.publish.assert_called_once()
+        self.clock.after_cancel.assert_not_called()
+
     def test_invalid_reply_does_not_consume_write(self):
         mid = self.requests.send(self.publish, "A", "s2", "set", {"meter_index": "1"}, "gateway_write", "写入")
         body = {"mid": mid, "r": {"success": "all"}}

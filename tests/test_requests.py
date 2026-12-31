@@ -134,6 +134,7 @@ class RequestTests(unittest.TestCase):
         view=self.show_overview()
         self.assertEqual(list(view.visible_rows),["0","1","2"])
         self.reply("123456789","callack",point_table_id={"v":"6"},csq={"v":"17"})
+        self.assertEqual(view.rows["0"]["note"],"等待设备数据")
         self.reply("123456789","callack",sn="1",point_table_id={"v":11},sys_need_reboot={"v":True})
         self.reply("123456789","callack",sn="4",sys_last_error={"v":"other"})
         self.assertEqual([b["text"].split()[0] for b in view.cards.values()],["3","2","1","1"])
@@ -145,6 +146,8 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(view.listing.selection(),("1",))
         self.assertIn("数据无效",view.listing.set("0","note"))
         self.reply(2,"change",channel="d",temp={"v":415,"q":"1"})
+        self.assertEqual(view.rows["0"]["note"],"正常运行")
+        self.assertEqual(view.rows["0"]["fw"],"—")
         self.reply(3,"real",sn="1",channel="d",power_on_cmd={"v":0,"q":"0"})
         self.reply(4,"change",sn="1",sys_need_reboot={"v":"0"})
         self.assertFalse(view.visible_rows)
@@ -157,6 +160,99 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(view.listing.get_children(),("1","2"))
         self.assertEqual(view.rows["1"]["table"],"—")
         a.mqtt.publish.assert_not_called()
+
+    def run_auto_read(self, sn):
+        # 仅跳过四秒等待，保留后台发送、回调队列和真实的请求定时器。
+        a = self.a
+        a.root.after_cancel(a.device_reads.timers[sn])
+        a.device_reads._enqueue(sn)
+        while True:
+            delay, callback, args = a.ui_queue.get(timeout=2)
+            self.assertEqual(delay, 0)
+            callback(*args)
+            if callback == a.device_reads.sent:
+                break
+
+    def test_auto_read_across_projects_with_partial_report(self):
+        a = self.a
+        self.show_overview()
+        self.reply(123456789, "callack", sn="4", point_table_id={"v": 2})
+        self.assertNotIn("4", a.overview.rows)
+        self.run_auto_read("4")
+        mid = next(iter(a.pending))
+        a.mqtt.publish.assert_called_once_with(
+            "4", "s", {"t": "call", "d": {"1": {"ts": [], "mid": int(mid)}}}
+        )
+        self.reply(0, "change", sn="4", channel="d", cool_set_temp={"v": 20})
+        self.reply(mid, "callack", sn="4", channel="d", heat_set_temp={"v": 30})
+        self.assertFalse(a.pending)
+        self.assertEqual(a.current_project, "西安")
+        self.assertEqual(set(a.catalog.device_points(a.devices[4])), {"cool_set_temp", "heat_set_temp"})
+        a.show_project("未分组")
+        self.assertEqual(a.overview.rows["4"]["note"], "正常运行")
+        self.assertFalse(a.device_reads.timers)
+
+    def test_auto_read_skips_unavailable_and_cancels_stale_targets(self):
+        a = self.a
+        for sn, table in enumerate((6, 6, 6, 9999, 88, 6, 6)):
+            self.reply(123456789, "callack", sn=str(sn), point_table_id={"v": table},
+                       sys_need_reboot={"v": sn == 5}, sys_last_error={"v": "fault" if sn == 6 else ""})
+        self.assertEqual(set(a.device_reads.timers), {"0", "1", "2"})
+        self.reply(1, "real", channel="d", temp={"v": 10})
+        a.devices[1]["last_seen"] = 1
+        a.check_online()
+        a.devices.pop(2)
+        a.forget_gateway("2")
+        self.assertFalse(a.device_reads.timers)
+        a.mqtt.publish.assert_not_called()
+
+    def test_manual_read_preempts_auto_and_late_reply(self):
+        a = self.a
+        self.reply(123456789, "callack", point_table_id={"v": 6})
+        self.run_auto_read("0")
+        old = next(iter(a.pending))
+        a.refresh_devices()
+        self.assertNotIn(old, a.pending)
+        self.reply(old, "callack", channel="d", temp={"v": 5})
+        self.assertFalse(a.catalog.device_points(a.devices[0]))
+        self.reply(next(iter(a.pending)), "callack", channel="d", temp={"v": 20})
+        self.assertEqual(a.catalog.device_points(a.devices[0])["temp"]["v"], 20)
+        self.reply(123456789, "callack", sn="1", point_table_id={"v": 6})
+        a.show_gateway(a.devices[1])
+        a.refresh_devices()
+        self.assertNotIn("1", a.device_reads.timers)
+
+    def test_auto_read_failure_is_quiet_and_does_not_repeat(self):
+        a = self.a
+        a.mqtt.publish.side_effect = OSError("offline")
+        self.reply(123456789, "callack", point_table_id={"v": 6})
+        self.run_auto_read("0")
+        self.reply(123456789, "callack", point_table_id={"v": 6})
+        self.assertFalse(a.pending)
+        self.assertFalse(a.device_reads.timers)
+        self.assertFalse(self.box.mock_calls)
+
+    def test_auto_read_timeout_keeps_waiting_and_drops_late_reply(self):
+        a = self.a
+        self.reply(123456789, "callack", point_table_id={"v": 6})
+        self.run_auto_read("0")
+        mid = next(iter(a.pending))
+        a.request_timeout(mid)
+        self.reply(mid, "callack", channel="d", temp={"v": 100})
+        self.assertEqual(a.overview.row(a.devices[0])["note"], "等待设备数据")
+        self.assertFalse(a.device_reads.timers)
+        self.assertFalse(self.box.mock_calls)
+
+    def test_auto_read_drops_old_table_reply(self):
+        a = self.a
+        self.reply(123456789, "callack", point_table_id={"v": 6})
+        self.run_auto_read("0")
+        old = next(iter(a.pending))
+        self.reply(123456789, "callack", point_table_id={"v": 2})
+        self.assertNotIn(old, a.pending)
+        self.reply(old, "callack", channel="d", temp={"v": 100})
+        self.assertFalse(a.catalog.device_points(a.devices[0]))
+        self.assertIn("0", a.device_reads.timers)
 
     def test_project_overview_filters_and_export(self):
         a=self.a

@@ -48,7 +48,9 @@ class RequestManager:
                 continue
             if kind == "startup" and req["kind"] == "gateway_read":
                 return False
-            if req["kind"] in ("startup", "gateway_read", "device_read"):
+            if kind == "auto_device_read" and req["kind"] in ("device_read", "auto_device_read"):
+                return False
+            if req["kind"] in ("startup", "gateway_read", "device_read", "auto_device_read"):
                 self.end_request(old)
         return True
 
