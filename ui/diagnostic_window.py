@@ -5,8 +5,9 @@ import tkinter as tk
 from collections import Counter
 from tkinter import filedialog, messagebox, ttk
 
-from .common import center_dialog, project_name
-from .iot_window import iot_topic
+from core.mqtt_client import iot_topic
+from core.utils import normalize_value, project_name
+from .common import center_dialog
 from .trace_window import TRACE_PORTS, TRACE_STATUS, TraceHistory
 
 
@@ -106,7 +107,7 @@ class DiagnosticWindow(tk.Toplevel):
     def check_config(self):
         cfg=self.config
         error=cfg.get("sys_last_error")
-        reboot=self.app.normalize_value(cfg.get("sys_need_reboot"))=="1"
+        reboot=normalize_value(cfg.get("sys_need_reboot"))=="1"
         if error or reboot:
             info=self.results["参数查询"][1]
             if error:info+="  ·  最近错误 "+str(error)
@@ -118,20 +119,20 @@ class DiagnosticWindow(tk.Toplevel):
         elif int(csq)<10:
             self.result("4G 信号","注意",f"CSQ {csq}，低于提示值 10。","检查天线和安装位置，连续观察信号变化。")
         else:self.result("4G 信号","正常","CSQ "+csq)
-        number=self.app.device_table(dict(cfg,online=True))
+        number=self.app.catalog.device_table(dict(cfg,online=True))
         if not number:
             if str(cfg.get("point_table_id"))=="9999":
                 self.result("点表配置","注意","网关未配置点表。","核对挂载设备型号和点表编号。")
             else:self.result("点表配置","未验证","未读到有效点表编号。")
             return
-        caption=self.app.table_caption(number)
-        if number not in self.app.point_tables:
+        caption=self.app.catalog.table_caption(number)
+        if number not in self.app.catalog.tables:
             self.result("点表配置","注意",caption,"核对本地是否安装对应点表，当前只能分析返回的原始字段。")
             return
         if number==1:
-            active=self.app.active_vfd(cfg)
-            caption+="  ·  "+self.app.table_caption(active)
-            if (active!=0 and active not in self.app.vfd_numbers()) or str(active)!=str(cfg.get("vfd_table_id",active)):
+            active=self.app.catalog.active_vfd(cfg)
+            caption+="  ·  "+self.app.catalog.table_caption(active)
+            if (active!=0 and active not in self.app.catalog.vfd_numbers()) or str(active)!=str(cfg.get("vfd_table_id",active)):
                 self.result("点表配置","注意",caption,"核对运行中的变频器型号、配置值及本地点表。")
                 return
         self.result("点表配置","正常",caption)
@@ -140,9 +141,9 @@ class DiagnosticWindow(tk.Toplevel):
         points=self.answers.get("设备查询")
         if not points:return
         cfg=dict(self.config,online=True)
-        number=self.app.device_table(cfg)
-        if number in self.app.point_tables:
-            labels={t:label for t,rw,label in self.app.point_rows(cfg,number) if rw!="w"}
+        number=self.app.catalog.device_table(cfg)
+        if number in self.app.catalog.tables:
+            labels={t:label for t,rw,label in self.app.catalog.point_rows(cfg,number) if rw!="w"}
         else:labels={t:t for t in points}
         if not labels:return
         bad=[]; missing=[]; unknown=[]; alarms=[]

@@ -5,7 +5,7 @@ import tkinter as tk
 from collections import Counter
 from tkinter import filedialog, messagebox, ttk
 
-from .common import gateway_row_key, normalized_sn, project_name
+from core.utils import gateway_row_key, normalize_value, normalized_sn, project_name
 
 
 class ProjectOverview(tk.Frame):
@@ -126,16 +126,16 @@ class ProjectOverview(tk.Frame):
             return row
         notes=["SN 重复"] if duplicate else []
         if d.get("sys_last_error"):notes.append("最近错误 "+str(d["sys_last_error"]))
-        if self.app.normalize_value(d.get("sys_need_reboot"))=="1":notes.append("需要重启")
-        number=self.app.device_table(d)
+        if normalize_value(d.get("sys_need_reboot"))=="1":notes.append("需要重启")
+        number=self.app.catalog.device_table(d)
         waiting="等待网关参数"
         if number is not None:
-            row["table"]=self.app.table_caption(number)
-            if number not in self.app.point_tables:notes.append("本地未安装点表")
-            points=self.app.device_points(d)
+            row["table"]=self.app.catalog.table_caption(number)
+            if number not in self.app.catalog.tables:notes.append("本地未安装点表")
+            points=self.app.catalog.device_points(d)
             waiting="—" if points else "等待设备数据"
             # 只写命令不轮询。尚未上报质量位的点也不算采集失败。
-            bad=sum(1 for tag,rw,_ in self.app.point_rows(d,number)
+            bad=sum(1 for tag,rw,_ in self.app.catalog.point_rows(d,number)
                     if rw!="w" and isinstance(points.get(tag),dict) and str(points[tag].get("q"))=="0")
             if bad:notes.append(f"{bad} 个点位数据无效")
         elif d.get("point_table_id") not in ("",None):

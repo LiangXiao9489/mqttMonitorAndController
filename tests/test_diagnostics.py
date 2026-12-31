@@ -10,14 +10,19 @@ from unittest.mock import Mock, patch
 class DiagnosticTests(unittest.TestCase):
     def setUp(self):
         module=runpy.run_path(str(Path(__file__).resolve().parents[1]/"special_mqttx.pyw"))
-        module["MQTT"].start=Mock()
+        start = patch("core.mqtt_client.MQTT.start")
+        start.start()
+        self.addCleanup(start.stop)
         app=module["App"]
         app.load=lambda _: [dict(name="网关"+sn,sn=sn,online=False) for sn in ("A","B")]
         app.load_ota_profile=lambda _: {"profiles":[]}
         app.save=Mock()
         self.box=Mock()
         self.password=Mock(return_value=None)
-        app.message.__globals__.update(messagebox=self.box,iot_password=self.password)
+        app.message.__globals__["messagebox"]=self.box
+        credentials=patch("core.storage.iot_password",self.password)
+        credentials.start()
+        self.addCleanup(credentials.stop)
         self.root=tk.Tk()
         self.root.withdraw()
         self.addCleanup(self.root.destroy)

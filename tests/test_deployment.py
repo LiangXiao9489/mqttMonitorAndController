@@ -12,6 +12,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def startup_probe(folder):
     import runpy
+    from core import mqtt_client, point_table, storage
+
+    assert "tkinter" not in sys.modules and "ui" not in sys.modules
+    assert point_table.PointCatalog(folder / "point_tables").tables
+
     import tkinter as tk
     from tkinter import messagebox
     from unittest.mock import patch
@@ -32,6 +37,9 @@ def startup_probe(folder):
         root.withdraw()
         try:
             loop.assert_called_once_with()
+            assert state["MQTTGroup"] is mqtt_client.MQTTGroup
+            assert state["PointCatalog"] is point_table.PointCatalog
+            assert state["storage"] is storage
             for view in (DiagnosticWindow, FirmwareImport, IotWindow, ProjectOverview, TraceWindow):
                 assert state[view.__name__] is view
             assert Path(state["BASE"]) == folder
@@ -50,7 +58,7 @@ class DeploymentTests(unittest.TestCase):
             target = Path(work) / "上位机 测试"
             target.mkdir()
             shutil.copyfile(ROOT / "special_mqttx.pyw", target / "special_mqttx.pyw")
-            for folder in ("ui", "point_tables"):
+            for folder in ("core", "ui", "point_tables"):
                 shutil.copytree(ROOT / folder, target / folder,
                                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             probe = target / "startup_probe.py"

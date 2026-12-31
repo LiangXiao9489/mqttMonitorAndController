@@ -75,7 +75,9 @@ class RequestTests(unittest.TestCase):
         with patch.object(sys, "path", [str(script.parent), *sys.path]):
             m = runpy.run_path(str(script))
         app = m["App"]
-        m["MQTT"].start = Mock()
+        start = patch("core.mqtt_client.MQTT.start")
+        start.start()
+        self.addCleanup(start.stop)
         app.load = lambda _: [dict(sn=str(i), name=str(i), online=False) for i in range(30)]
         app.load_ota_profile = lambda _: dict(profiles=[dict(version="v1", size="100", crc="12345678", url="http://example.invalid")])
         app.save = Mock()
@@ -459,7 +461,7 @@ class RequestTests(unittest.TestCase):
                       voltage_ab="390",reactive_reverse_raw="123",reactive_reverse="1.23")
         self.assertEqual(len(a.point_widgets),48)
         self.assertTrue(set(values).issubset(a.point_widgets))
-        units={p["tag"]:p.get("unit","") for p in a.table_metadata[9]["points"]}
+        units={p["tag"]:p.get("unit","") for p in a.catalog.metadata[9]["points"]}
         self.assertEqual(units["current_b"],"A")
         self.assertEqual(units["power_active_a"],"kW")
         for tag in a.point_widgets:
@@ -476,7 +478,7 @@ class RequestTests(unittest.TestCase):
             self.assertEqual(a.point_widgets[tag][0]["text"],values[tag])
 
     def test_point_format(self):
-        display=self.a.message.__globals__["display_point_value"]
+        from core.point_table import display_point_value as display
         for raw, expected in [("-0.00","0"),("1.2300e-3","0.00123"),("1e-308","1e-308"),
                               ("-1234","-1234"),("100.01","100.01"),("—","—"),("OFF","OFF")]:
             self.assertEqual(display(raw),expected)
@@ -493,7 +495,7 @@ class RequestTests(unittest.TestCase):
         a.refresh_devices()
         self.reply(list(a.pending)[-1], "callack", channel="d", **values)
         self.assertTrue(hidden.issubset(a.devices[0]["attached"]["1"]["points"]))
-        self.assertEqual(list(a.point_widgets), [tag for tag, _, _ in a.point_tables[2] if tag not in hidden])
+        self.assertEqual(list(a.point_widgets), [tag for tag, _, _ in a.catalog.tables[2] if tag not in hidden])
         self.assertEqual(len(a.point_widgets), 17)
         self.assertEqual(len(a.point_widgets),17)
         self.assertIn("点位数量 17", a.meta["text"])
@@ -612,7 +614,7 @@ class RequestTests(unittest.TestCase):
         a.open_gateway_config()
         self.assertTrue(a.config_entries["point_table_id"].instate(["disabled"]))
         combo=a.config_entries["vfd_table_id"]
-        self.assertEqual(list(combo["values"]),[a.table_caption(n) for n in (0,7,12)])
+        self.assertEqual(list(combo["values"]),[a.catalog.table_caption(n) for n in (0,7,12)])
         combo.current(2)
         a.write_gateway()
         packet=a.mqtt.publish.call_args.args[2]["d"]["0"]
@@ -636,7 +638,7 @@ class RequestTests(unittest.TestCase):
         a.mqtt.publish.assert_called_once()
         a.show_gateway(a.devices[0])
         a.open_gateway_config()
-        self.assertEqual(a.config_entries["vfd_table_id"].get(),a.table_caption(0))
+        self.assertEqual(a.config_entries["vfd_table_id"].get(),a.catalog.table_caption(0))
         for bad in (1,2,8,11,13,9999):
             with self.assertRaises(ValueError):a.config_value("vfd_table_id",bad)
 
@@ -690,7 +692,7 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(packet, {"point_table_id":"11", "mid":packet["mid"]})
         self.reply("123456789", "change", point_table_id={"v":"11"}, meter_index={"v":"7"})
         self.assertEqual(a.fields["point_table_id"]["text"], caption)
-        self.assertIn("180GMC",a.device_name(a.devices[0],11))
+        self.assertIn("180GMC",a.catalog.device_name(a.devices[0],11))
         a.device_button.invoke()
         widgets = a.point_widgets
         self.assertEqual(len(widgets), 15)
@@ -733,7 +735,7 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(combo.get(),"（6）温度传感器")
         self.assertNotIn("vfd_table_id",a.config_entries)
         for n in (0,1,7,12,88):
-            self.assertNotIn(a.table_caption(n),combo["values"])
+            self.assertNotIn(a.catalog.table_caption(n),combo["values"])
             with self.assertRaises(ValueError):a.config_value("point_table_id",n)
         a.write_gateway()
         a.mqtt.publish.assert_not_called()

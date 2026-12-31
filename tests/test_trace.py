@@ -7,6 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from core import mqtt_client
+
 SCRIPT=Path(__file__).resolve().parents[1]/"special_mqttx.pyw"
 
 
@@ -43,8 +45,8 @@ class TraceTests(unittest.TestCase):
 
     def test_subscription_limit(self):
         app=Mock()
-        with patch.object(self.m["MQTT"],"start"):
-            pool=self.m["MQTTGroup"](app)
+        with patch.object(mqtt_client.MQTT,"start"):
+            pool=mqtt_client.MQTTGroup(app)
             for count,expected in ((29,[87,29]),(33,[96,3,33]),(97,[96,96,96,3,96,1])):
                 app.devices=[dict(sn=str(i)) for i in range(count)]
                 pool.reconnect_subscribe()
@@ -54,7 +56,7 @@ class TraceTests(unittest.TestCase):
                 for c in pool.links:
                     sock=Mock()
                     size=len(c.sns)*(1 if c.trace else 3)
-                    frame=self.m["packet"]
+                    frame=mqtt_client.packet
                     sock.recv.side_effect=[frame(32,bytes(2)),frame(144,bytes([0,1])+bytes([1])*size),b""]
                     with self.assertRaisesRegex(ConnectionError,"连接关闭"):c.session(sock,0)
                     self.assertIs(c.sock,sock)
@@ -67,8 +69,8 @@ class TraceTests(unittest.TestCase):
 
     def test_optional_topic(self):
         app=Mock(devices=[dict(sn="A"),dict(sn="B")])
-        mqtt=self.m["MQTT"](app,trace=True)
-        frame=self.m["packet"]
+        mqtt=mqtt_client.MQTT(app,trace=True)
+        frame=mqtt_client.packet
         sock=Mock()
         sock.recv.side_effect=[frame(32,b"\0\0"),frame(144,b"\0\1\x80\0"),b""]
         with self.assertRaises(ConnectionError):mqtt.session(sock,0)
@@ -82,7 +84,9 @@ class TraceTests(unittest.TestCase):
 
     def test_controls_routing_export(self):
         App=self.m["App"]
-        self.m["MQTT"].start=Mock()
+        start = patch("core.mqtt_client.MQTT.start")
+        start.start()
+        self.addCleanup(start.stop)
         App.load=lambda _:[dict(sn=sn,name="测试"+sn,online=False) for sn in ("A","B")]
         App.save=Mock()
         App.load_ota_profile=lambda _:dict(profiles=[])

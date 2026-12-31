@@ -4,19 +4,19 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-m=runpy.run_path(str(Path(__file__).resolve().parents[1]/"special_mqttx.pyw"))
-packet=m["packet"]
+from core.mqtt_client import MQTT, IotSubscription, PacketReader, packet
+
 conn=packet(32,b"\0\0")
 sub=packet(144,b"\0\1\1\1\1")
 
 class Transport(unittest.TestCase):
     def setUp(self):
         self.app=Mock(devices=[dict(sn="A")])
-        self.client=m["MQTT"](self.app)
+        self.client=MQTT(self.app)
         self.sock=Mock()
 
     def test_iot_subscribe_only(self):
-        link=m["IotSubscription"]("/d/test","example")
+        link=IotSubscription("/d/test","example")
         data=b'{"d":{"ABC":{}}}'
         frames=iter([conn,packet(144,b"\0\1\1"),
                      packet(50,b"\0\7/d/test\0\5"+data),packet(48,b"\0\6/d/bad"+data)])
@@ -36,7 +36,8 @@ class Transport(unittest.TestCase):
         with self.assertRaises(RuntimeError):link.publish()
 
     def test_heartbeat(self):
-        app=m["App"].__new__(m["App"])
+        App=runpy.run_path(str(Path(__file__).resolve().parents[1]/"special_mqttx.pyw"))["App"]
+        app=App.__new__(App)
         device=dict(sn="A",online=False)
         app.devices=[device]
         app.root=Mock()
@@ -68,7 +69,7 @@ class Transport(unittest.TestCase):
             self.assertFalse(device["online"])
 
     def test_fragment(self):
-        reader=m["PacketReader"]()
+        reader=PacketReader()
         data=b"x"*400
         frame=packet(48,data)
         self.sock.recv.side_effect=[frame[:2],socket.timeout(),frame[2:20],frame[20:]+packet(208)]

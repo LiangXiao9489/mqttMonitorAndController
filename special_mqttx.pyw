@@ -1,328 +1,39 @@
-import json, os, queue, re, socket, struct, threading, time, tkinter as tk
-import tempfile
+import os
+import queue
+import re
+import time
+import tkinter as tk
 from collections import Counter, deque
-from decimal import Decimal
 from tkinter import ttk, messagebox, simpledialog
 from urllib.parse import urlsplit
 
-from ui.common import LOG_LIMIT, center_dialog, gateway_row_key, normalized_sn, project_name
+from core import storage
+from core.mqtt_client import IotSubscription, MQTTGroup, iot_topic
+from core.point_table import MQTT_DEVICE_ID, PointCatalog, display_point_value, gmc_reading
+from core.utils import LOG_LIMIT, gateway_row_key, normalize_value, normalized_sn, project_name
+from ui.common import center_dialog
 from ui.diagnostic_window import DiagnosticWindow
 from ui.firmware_import import FirmwareImport
-from ui.iot_window import IotWindow, iot_topic
+from ui.iot_window import IotWindow
 from ui.project_overview import ProjectOverview
 from ui.trace_window import TRACE_KEYS, TRACE_PORTS, TraceHistory, TraceWindow
 
-BROKER="broker.emqx.io"; PORT=1883
-RAW_PANEL_WIDTH=384
+RAW_PANEL_WIDTH = 384
+BASE = os.path.dirname(os.path.abspath(__file__))
+CFG = os.path.join(BASE, "devices.json")
+OTA_CFG = os.path.join(BASE, "ota_profile.json")
+IOT_CREDENTIAL = os.path.join(BASE, "extra", "iot-broker.dpapi")
 
-def display_point_value(value):
-    """只整理仪表盘读数，保留原始精度和写入框内容。"""
-    text = str(value)
-    if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,6})?", text):
-        return text
-    number = Decimal(text)
-    if not number:
-        return "0"
-    if "." not in text and "e" not in text.lower():
-        return text
-    # 极端指数保留科学计数法，避免展开大量零。
-    if not -6 <= number.adjusted() <= 15:
-        return text
-    plain = format(number, "f")
-    return plain.rstrip("0").rstrip(".") if "." in plain else plain
-
-def gmc_reading(tag, text, unit, quality):
-    """11 号表上报的是平台状态字和整数℃，写入框仍使用原始数值。"""
-    if text in ("—", "", "None"):
-        return "—"
-    if str(quality) == "0":
-        return "数据无效"
-    if unit == "℃" and text == "-9999":
-        return "探头故障 (-9999)"
-    if tag == "unit_state" and re.fullmatch(r"[0-9]{1,5}", text):
-        word = int(text)
-        flags = [name for mask, name in ((1,"待机"), (4,"运行"), (512,"故障")) if word & mask]
-        state = "、".join(flags) or ("无有效状态" if not word else "未知状态")
-        return f"{state} ({text})"
-    if tag == "run_mode":
-        return {"0":"无数据 (0)", "1":"制热 (1)", "2":"制冷 (2)"}.get(text, text)
-    if tag == "water_flow_switch":
-        return {"0":"断开 (0)", "1":"闭合 (1)"}.get(text, text)
-    return f"{text} {unit}" if unit else text
-
-def save_json(path,data):
-    temp=None
-    try:
-        with tempfile.NamedTemporaryFile("w",dir=os.path.dirname(path),encoding="utf-8",delete=False) as f:
-            temp=f.name
-            json.dump(data,f,ensure_ascii=False,indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(temp,path)
-    except Exception:
-        if temp:
-            try:os.unlink(temp)
-            except OSError:pass
-        raise
-
-MQTT_DEVICE_ID = "1"  # 单设备模式的逻辑编号，与两侧 Modbus 地址无关
-# 点表 2 的北向温度与源点共用缓存，仅在仪表盘和点位计数中隐藏。
-PT2_HIDDEN_TAGS = {
-    "cool_set_temp_up", "heat_set_temp_up", "ambient_temp_up", "outlet_temp_up", "return_temp_up",
-}
-BASE=os.path.dirname(os.path.abspath(__file__)); CFG=os.path.join(BASE,"devices.json"); OTA_CFG=os.path.join(BASE,"ota_profile.json")
-
-def enc(n):
-    b=b""
-    while True:
-        x=n%128; n//=128; b+=bytes([x+(128 if n else 0)])
-        if not n:return b
-def packet(k,p=b""):return bytes([k])+enc(len(p))+p
-class PacketReader:
-    def __init__(self):
-        self.buffer=bytearray()
-
-    def read(self,s):
-        buf=self.buffer
-        received=False
-        while True:
-            length=0
-            for i in range(1,min(len(buf),5)):
-                length |= (buf[i]&127) << (7*(i-1))
-                if not buf[i]&128:
-                    end=i+1+length
-                    if len(buf)>=end:
-                        header,data=buf[0],bytes(buf[i+1:end])
-                        del buf[:end]
-                        return header,data
-                    break
-                if i==4:raise ConnectionError("MQTT 长度编码无效")
-            if received:return None
-            chunk=s.recv(16384)
-            if not chunk:raise ConnectionError("连接关闭")
-            buf.extend(chunk)
-            # 保留半包，定期交还控制权给心跳和握手计时器。
-            received=True
-
-class MQTTGroup:
-    """每条连接最多 96 个订阅，抓包和业务各用独立的连接。"""
-    def __init__(self,app):
-        self.app=app
-        self.links=[]
-        self.business={}
-        self.capture={}
-
-    def start(self):
-        sns=tuple(dict.fromkeys(d["sn"] for d in self.app.devices))
-        for trace,size,index in ((False,32,self.business),(True,96,self.capture)):
-            for offset in range(0,len(sns) or (0 if trace else 1),size):
-                group=sns[offset:offset+size]
-                link=MQTT(self.app,group,trace)
-                self.links.append(link)
-                index.update(dict.fromkeys(group,link))
-                link.start()
-
-    def reconnect_subscribe(self):
-        for link in self.links:link.close()
-        self.links.clear();self.business.clear();self.capture.clear()
-        self.start()
-
-    def publish(self,sn,prefix,obj):
-        link=self.business.get(sn)
-        if not link:raise RuntimeError("网关不在当前订阅名单中")
-        link.publish(sn,prefix,obj)
-
-
-class MQTT:
-    endpoint=(BROKER,PORT)
-    iot=False
-    def __init__(self, app, sns=None, trace=False):
-        self.sns=tuple(d["sn"] for d in app.devices) if sns is None else sns
-        self.trace=trace
-        self.channel="抓包订阅" if trace else "broker"
-        self.app=app
-        self.sock=None
-        self.stop=False
-        self.lock=threading.Lock()
-        self.generation=0
-        self.trace_denied=set()
-
-    def start(self):
-        threading.Thread(target=self.run,daemon=True).start()
-
-    def run(self):
-        while not self.stop:
-            generation=self.generation
-            try:
-                with socket.create_connection(self.endpoint,10) as s:
-                    s.settimeout(1)
-                    try:self.session(s,generation)
-                    finally:
-                        with self.lock:self.sock=None
-            except Exception as exc:
-                if self.stop:return
-                self.app.event(self.channel,"连接失败，5 秒后重试: "+str(exc))
-                time.sleep(5)
-
-    def session(self,s,generation):
-        cid=("specialMQTTX_"+os.urandom(8).hex()).encode()
-        body=struct.pack("!H4sBBH",4,b"MQTT",4,2,60)+struct.pack("!H",len(cid))+cid
-        if self.iot:
-            body=struct.pack("!H4sBBH",4,b"MQTT",4,0xc2,60)
-            for field in (cid,self.username.encode(),self.password.encode()):
-                body+=struct.pack("!H",len(field))+field
-        s.sendall(packet(0x10,body))
-        reader=PacketReader()
-        expected=0x20
-        deadline=time.monotonic()+10
-        ping_due=None
-        next_ping=None
-        while not self.stop:
-            if generation!=self.generation:raise ConnectionError("设备名单已更新")
-            now=time.monotonic()
-            if expected and now>=deadline:raise ConnectionError("连接或订阅确认超时")
-            if ping_due is not None and now>=ping_due:raise ConnectionError("心跳应答超时")
-            if not expected and ping_due is None and now>=next_ping:
-                with self.lock:s.sendall(packet(0xC0))
-                ping_due=now+15
-            try:frame=reader.read(s)
-            except socket.timeout:continue
-            if frame is None:continue
-            k,d=frame
-            if k>>4==3 and expected!=0x20:
-                self.receive(s,k,d)
-                continue
-            if k==0xD0 and not d:
-                if ping_due is not None:
-                    ping_due=None
-                    next_ping=time.monotonic()+30
-                continue
-            if not expected:continue
-            if k!=expected:raise ConnectionError("MQTT 握手应答异常")
-            if expected==0x20:
-                if len(d)!=2 or d[1]!=0:raise ConnectionError("Broker 拒绝连接")
-                prefixes=("d4",) if self.trace else ("d","d2","d3")
-                topics=[self.topic.encode()] if self.iot else [f"/{p}/{sn}".encode() for sn in self.sns for p in prefixes]
-                if topics:
-                    body=b"\x00\x01"+b"".join(struct.pack("!H",len(t))+t+b"\x01" for t in topics)
-                    s.sendall(packet(0x82,body))
-                    expected=0x90
-                    deadline=time.monotonic()+10
-                    continue
-            else:
-                if d[:2]!=b"\x00\x01" or len(d)!=2+len(topics) or any(
-                    v>1 and not (topics[i].startswith((b"/d3/",b"/d4/")) and v==128) for i,v in enumerate(d[2:])):
-                    failed=[t.decode() for t,v in zip(topics,d[2:]) if v>1]
-                    raise ConnectionError(f"订阅失败，应答 {len(d)-2}/{len(topics)}，拒绝 {len(failed)} 个 {failed[:2]}")
-                denied=d[2:].count(128)
-                self.app.event(self.channel,f"已订阅 {len(topics)-denied} 个 Topic")
-                refused=[t.decode() for t,v in zip(topics,d[2:]) if v==128]
-                self.trace_denied={t[4:] for t in refused if t.startswith("/d4/")}
-                for topic in refused:self.app.event(self.channel,topic+" 订阅被拒绝，请检查 Topic 权限或订阅数量限制")
-            with self.lock:
-                if generation!=self.generation:raise ConnectionError("设备名单已更新")
-                self.sock=s
-            expected=None
-            next_ping=time.monotonic()+30
-            self.app.event(self.channel,f"已连接 {self.endpoint[0]}:{self.endpoint[1]}")
-            if topics and not self.trace and not self.iot:
-                self.app.post(500,lambda:self.app.query_all_gateways(self.sns) if self.sock is s else None)
-
-    def receive(self,s,k,d):
-        qos=(k>>1)&3
-        n=int.from_bytes(d[:2],"big")
-        pos=2+n
-        if not n or qos>1 or len(d)<pos+2*qos:raise ConnectionError("MQTT 发布报文异常")
-        topic=d[2:pos].decode()
-        if qos:
-            with self.lock:s.sendall(packet(0x40,d[pos:pos+2]))
-            pos+=2
-        raw=d[pos:].decode(errors="replace")
-        if self.iot:
-            if topic==self.topic:self.app.iot_data(topic,raw)
-            return
-        if topic.startswith("/d4/") and k&1:return  # 不回放保留的抓包消息
-        if topic.startswith("/d3/") and not raw:return  # 清除保留消息
-        try:obj=json.loads(raw)
-        except (ValueError,RecursionError) as exc:
-            self.app.event(topic,"JSON 解析失败: "+str(exc))
-            return
-        if topic.startswith("/d3/"):
-            self.app.post(0,self.app.heartbeat,topic[4:],obj,bool(k&1))
-        else:
-            self.app.post(0,self.app.message,topic,obj,raw)
-
-    def close(self):
-        self.stop=True
-        with self.lock:
-            self.generation+=1
-            if self.sock:
-                try:self.sock.shutdown(socket.SHUT_RDWR)
-                except OSError:pass
-                self.sock=None
-
-    def publish(self,sn,prefix,obj):
-        t=f"/{prefix}/{sn}"
-        topic=t.encode()
-        raw=json.dumps(obj,ensure_ascii=False,separators=(",",":")).encode()
-        with self.lock:
-            if not self.sock:raise RuntimeError("MQTT 尚未连接")
-            try:self.sock.sendall(packet(0x30,struct.pack("!H",len(topic))+topic+raw))
-            except OSError:
-                try:self.sock.shutdown(socket.SHUT_RDWR)
-                except OSError:pass
-                self.sock=None
-                raise
-        self.app.event(t,raw.decode())
-
-IOT_CREDENTIAL=os.path.join(BASE,"extra","iot-broker.dpapi")
-
-def iot_password():
-    # 本机 Windows 用户保护的凭据不随代码分发。其他电脑也可用环境变量或临时输入。
-    password=os.getenv("SPECIALMQTTX_IOT_PASSWORD")
-    if password:return password
-    if os.name!="nt" or not os.path.isfile(IOT_CREDENTIAL):return None
-    import ctypes as c
-    class Blob(c.Structure):
-        _fields_=[("size",c.c_uint32),("data",c.c_void_p)]
-    try:
-        with open(IOT_CREDENTIAL,"rb") as f:raw=f.read()
-        buf=c.create_string_buffer(raw)
-        source=Blob(len(raw),c.addressof(buf))
-        out=Blob()
-        if c.windll.crypt32.CryptUnprotectData(c.byref(source),None,None,None,None,1,c.byref(out)):
-            try:return c.string_at(out.data,out.size).decode("utf8")
-            finally:c.windll.kernel32.LocalFree(c.c_void_p(out.data))
-    except (OSError,ValueError):pass
-    return None
-
-class IotSubscription(MQTT):
-    """单项目只读连接，独立队列避免 B 消息进入 A 的状态和应答处理。"""
-    endpoint=("114.251.165.201",39116)
-    iot=True
-    username="mqtt"
-    def __init__(self,topic,password):
-        super().__init__(self,())
-        self.topic=topic
-        self.password=password
-        self.inbox=deque(maxlen=LOG_LIMIT)
-        self.status="正在连接公司服务器…"
-
-    def event(self,channel,text):
-        self.status="已订阅 · "+text if text.startswith("已连接") else text
-
-    def iot_data(self,topic,raw):
-        self.inbox.append((time.strftime("%H:%M:%S"),topic,raw))
-
-    def publish(self,*args,**kwargs):
-        raise RuntimeError("IOT 消息流只读")
 
 class App:
     def __init__(self,root):
         self.root=root; root.title("MQTTX Control Room"); root.geometry("1641x1100"); root.minsize(980,650)
         self.current_project=None
         self.projects=[]
-        self.seen_timer=None; self.devices=self.load(); self.ota_profile=self.load_ota_profile(); self.selected=0; self.selected_dev=None; self.vars={}; self.point_tables=self.load_point_tables()
+        self.seen_timer=None; self.devices=self.load(); self.ota_profile=self.load_ota_profile(); self.selected=0; self.selected_dev=None; self.vars={}
+        self.catalog = PointCatalog(os.path.join(BASE, "point_tables"))
+        if self.catalog.errors:
+            messagebox.showwarning("点表加载异常", "\n".join(self.catalog.errors), parent=self.root)
         self.style=ttk.Style(); self.style.theme_use("clam"); self.style.configure("Treeview",rowheight=34,background="#102238",foreground="#e9f2fb",fieldbackground="#102238"); self.style.configure("TButton",padding=8)
         self.ui_queue=queue.Queue()
         self.traces={}; self.trace_windows={}; self.iot_windows={}; self.iot_secret=None
@@ -332,69 +43,33 @@ class App:
         self.root.after(20,self.drain_ui)
         self.build(); self.mqtt=MQTTGroup(self); self.mqtt.start()
         self.root.after(5000,self.check_online)
+
     def load(self):
-        self.projects=[]
         try:
-            with open(CFG,encoding="utf-8-sig") as f:
-                data=json.load(f)
-            if isinstance(data,dict):
-                names=data.get("projects")
-                if not isinstance(names,list) or any(not isinstance(p,str) or not p.strip() for p in names):
-                    raise ValueError("项目列表格式错误")
-                self.projects=list(dict.fromkeys(names))
-                data=data.get("devices")
-            # 兼容旧名单，只恢复用户配置，实时数据等待本次 MQTT 上报。
-            if not isinstance(data,list) or any(
-                not isinstance(d,dict) or not isinstance(d.get("sn"),str) or not d["sn"].strip()
-                or not isinstance(project_name(d),str)
-                for d in data
-            ):
-                raise ValueError("网关名单格式错误或缺少 SN")
-            devices=[]
-            for d in data:
-                item=dict(name=d.get("name") or "新网关",sn=d["sn"],online=False,project=d.get("project") or "未分组")
-                seen=d.get("last_seen")
-                if type(seen) in (float,int) and 0 < seen < 32503680000:
-                    item["last_seen"]=seen
-                devices.append(item)
-            self.projects=list(dict.fromkeys(self.projects+[project_name(d) for d in devices]))
+            self.projects, devices = storage.load_devices(CFG)
             return devices
-        except FileNotFoundError:
-            return []
-        except (OSError,ValueError) as exc:
-            messagebox.showerror("读取网关名单失败",f"{CFG}\n{exc}\n请修复名单后重新启动，原文件未被覆盖。")
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("读取网关名单失败", f"{CFG}\n{exc}\n请修复名单后重新启动，原文件未被覆盖。")
             raise SystemExit(1)
-    def save(self,devices,projects=None):
-        records=[{k:d[k] for k in ("name","sn","project","last_seen") if k in d} for d in devices]
-        # 旧名单能完整表示项目顺序时保持原格式。空项目与网关名单一起原子保存。
-        inferred=list(dict.fromkeys(project_name(d) for d in devices))
-        names=getattr(self,"projects",[]) if projects is None else projects
-        names=list(dict.fromkeys(names+inferred))
-        if names!=inferred:records=dict(projects=names,devices=records)
-        try:save_json(CFG,records)
-        except (OSError,ValueError) as exc:
-            messagebox.showerror("网关名单保存失败",f"{CFG}\n{exc}\n本次修改未生效。")
+
+    def save(self, devices, projects=None):
+        names = getattr(self, "projects", []) if projects is None else projects
+        try:
+            storage.save_devices(CFG, devices, names)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("网关名单保存失败", f"{CFG}\n{exc}\n本次修改未生效。")
             return False
         return True
+
     def load_ota_profile(self):
-        self.ota_file_error=None
+        self.ota_file_error = None
         try:
-            with open(OTA_CFG,encoding="utf-8-sig") as f:data=json.load(f)
-            if isinstance(data,dict) and "profiles" in data:
-                profiles=data["profiles"]
-                if not isinstance(profiles,list) or any(
-                    not isinstance(p,dict) or not all(k in p for k in ("version","url","size","crc"))
-                    for p in profiles):
-                    raise ValueError("固件列表格式错误或字段缺失")
-                return data
-            if isinstance(data,dict) and any(data.get(k) for k in ("url","size","crc")):
-                return {"profiles":[{"version":"未命名","url":str(data.get("url","")),"size":str(data.get("size","")),"crc":str(data.get("crc",""))}],"last_selected":"未命名"}
-            raise ValueError("无法识别固件列表格式")
-        except FileNotFoundError:pass
-        except (OSError,ValueError) as exc:
-            self.ota_file_error=str(exc)
-            messagebox.showwarning("固件列表读取失败",f"{OTA_CFG}\n{exc}\n已保留原文件，请修复后重新打开 OTA。")
-        return {"profiles":[],"last_selected":""}
+            return storage.load_ota_profile(OTA_CFG)
+        except (OSError, ValueError) as exc:
+            self.ota_file_error = str(exc)
+            messagebox.showwarning("固件列表读取失败", f"{OTA_CFG}\n{exc}\n已保留原文件，请修复后重新打开 OTA。")
+            return {"profiles": [], "last_selected": ""}
+
     def validate_ota(self,values,parent):
         url,size,crc=values["url"],values["size"],values["crc"]
         try:
@@ -428,54 +103,7 @@ class App:
         if self.save_ota_file(dict(self.ota_profile,profiles=profiles,last_selected=version),win):
             self.refresh_ota_profiles()
             win.destroy()
-    def load_point_tables(self):
-        directory = os.path.join(BASE, "point_tables")
-        tables, self.table_metadata, errors = {}, {}, []
-        seen = {}
-        try:
-            files = sorted(n for n in os.listdir(directory) if n.lower().endswith(".json"))
-        except OSError as exc:
-            files = []
-            errors.append(str(exc))
-        for filename in files:
-            try:
-                with open(os.path.join(directory, filename), encoding="utf-8-sig") as f:
-                    data = json.load(f)
-                if not isinstance(data, dict):
-                    raise ValueError("点表必须是 JSON 对象")
-                number = data.get("table_id")
-                if type(number) is not int or number <= 0 or number == 9999:
-                    raise ValueError("table_id 必须为正整数，9999 为保留编号")
-                if number in seen:
-                    tables.pop(number, None)
-                    self.table_metadata.pop(number, None)
-                    raise ValueError(f"与 {seen[number]} 编号重复，已停用点表 {number}")
-                seen[number] = filename
-                if not isinstance(data.get("name"), str) or not data["name"].strip():
-                    raise ValueError("缺少设备名称 name")
-                points = data.get("points")
-                if not isinstance(points, list) or not points:
-                    raise ValueError("points 必须为非空数组")
-                rows, tags = [], set()
-                for i, point in enumerate(points, 1):
-                    if not isinstance(point, dict) or not all(
-                        isinstance(point.get(k), str) and point[k].strip() for k in ("tag", "label")
-                    ):
-                        raise ValueError(f"第 {i} 个点位的 tag 或 label 无效")
-                    tag = point["tag"]
-                    if tag in tags or tag != tag.strip() or point.get("rw") not in ("r", "w", "rw"):
-                        raise ValueError(f"第 {i} 个点位 {tag} 重复、含首尾空格或权限无效")
-                    tags.add(tag)
-                    rows.append((tag, point["rw"], point["label"]))
-                tables[number] = rows
-                self.table_metadata[number] = data
-            except (OSError, ValueError) as exc:
-                errors.append(f"{filename}：{exc}")
-        if not files:
-            errors.append("point_tables 目录中没有点表文件")
-        if errors:
-            messagebox.showwarning("点表加载异常", "\n".join(errors), parent=self.root)
-        return tables
+
     def check_online(self):
         now=time.time()
         for d in self.devices:
@@ -491,12 +119,7 @@ class App:
                 self.gateway_messages.pop(d["sn"], None)
                 self.refresh_live_view(d["sn"])
         self.root.after(5000,self.check_online)
-    def normalize_value(self,value):
-        if isinstance(value,bool):return "1" if value else "0"
-        text=str(value).strip().lower()
-        if text=="true":return "1"
-        if text=="false":return "0"
-        return str(value).strip()
+
     def build(self):
         self.root.configure(bg="#07111f"); top=tk.Frame(self.root,bg="#07111f"); top.pack(fill="x",padx=24,pady=20)
         tk.Label(top,text="MQTTX CONTROL ROOM",fg="#54d6ff",bg="#07111f",font=("Segoe UI",11,"bold")).pack(anchor="w")
@@ -724,68 +347,6 @@ class App:
         self.log.delete("1.0","end")
         self.log.configure(state="disabled")
         self.log_lines.clear()
-    def device_table(self, d):
-        if not d.get("online"):
-            return None
-        try:
-            number = int(str(d.get("point_table_id", "")))
-        except ValueError:
-            return None
-        return number if number > 0 and number != 9999 else None
-
-    def vfd_numbers(self):
-        return sorted(n for n, meta in self.table_metadata.items()
-                      if 2 <= n <= 99 and meta.get("kind") == "vfd")
-
-    def epm_numbers(self):
-        return sorted(n for n in self.point_tables if 2 <= n <= 99
-                      and self.table_metadata[n].get("kind") != "vfd")
-
-    @staticmethod
-    def active_vfd(d):
-        # 旧固件只报告点表 1，等价于日业。新固件重启前仍按运行型号显示。
-        try:return int(str(d.get("active_vfd_table_id",d.get("vfd_table_id",7))))
-        except ValueError:return -1
-
-    @staticmethod
-    def device_points(d):
-        return d.get("attached", {}).get(MQTT_DEVICE_ID, {}).get("points", {})
-
-    def point_rows(self, d, number):
-        if number is None:
-            return []
-        if number in self.point_tables:
-            rows = self.point_tables[number]
-            if number == 1:
-                active = self.active_vfd(d)
-                base = [r for r in rows if r[0] not in ("freq_fb","freq_sp")]
-                if active < 0:
-                    return []
-                if active not in self.vfd_numbers():
-                    return base
-                drive = self.point_tables[active]
-                if str(active) != str(d.get("vfd_table_id",active)):
-                    drive = [(t,"r",label) for t,_,label in drive]
-                return base + drive
-            if number in self.vfd_numbers():
-                # 老 EPM 若仍上报独立变频器，只供查看，不授予组合表的写权限。
-                return [(t,"r",label) for t,_,label in rows]
-            if number == 2:
-                return [row for row in rows if row[0] not in PT2_HIDDEN_TAGS]
-            return rows
-        # 未安装的点表仅展示本次上线后收到的原始字段，权限只由本地点表授予。
-        points = self.device_points(d)
-        return [(tag, "r", tag) for tag, item in points.items()
-                if tag != "mid" and isinstance(item, dict) and "v" in item]
-
-    def device_name(self, d, number):
-        if number not in self.point_tables:
-            return f"点表 {number}（只读）"
-        name = self.table_metadata[number]["name"]
-        title = name + " " + str(d.get("meter_index") or "—")
-        if number == 1:
-            title += " · " + self.table_caption(self.active_vfd(d))
-        return title
 
     def refresh(self, sn=None):
         if sn is None:
@@ -873,7 +434,7 @@ class App:
         d=self.devices[self.selected]
         text, color = self.gateway_messages.get(self.selected_sn, ("尚未读取网关参数", "#89a0b8"))
         self.update_label(self.gateway_status,text,color)
-        number = self.device_table(d)
+        number = self.catalog.device_table(d)
         if number is None:
             self.selected_dev = None
         if self.selected_dev is None:
@@ -885,7 +446,7 @@ class App:
             detail = d.get("project","未分组")+" · 网关自身参数"
             if str(d.get("modbus_trace_enable"))=="1":
                 detail+="  ·  抓包中 "+TRACE_PORTS.get(str(d.get("modbus_trace_port")),"")
-            if number is not None and number not in self.point_tables:
+            if number is not None and number not in self.catalog.tables:
                 detail += f"  ·  点表 {number} 未安装，使用通用只读模式"
             elif d.get("online") and number is None and str(d.get("point_table_id") or "") not in ("", "9999"):
                 detail += f"  ·  未安装或无效的点表 {d['point_table_id']}"
@@ -896,7 +457,7 @@ class App:
                 self.info.pack(fill="both",expand=True)
                 self.gateway_editor.pack_forget();self.gateway_actions.pack_forget();self.control_bar.pack_forget()
                 self.points_title.pack_forget();self.points_area.pack_forget();self.control_bar.pack_forget()
-            ehv=self.is_ehv(d)
+            ehv=self.catalog.is_ehv(d)
             for key,(card,row,widgets) in self.ehv_rows.items():
                 visible=ehv if key!="write_through_en" else not ehv
                 if bool(widgets[0].winfo_manager())!=visible:
@@ -919,17 +480,17 @@ class App:
                     value,color=(error,"#ff6b7a") if error else ("无错误","#4fe0a2")
                 elif tag in ("point_table_id","vfd_table_id") and value.isascii() and value.isdigit() and len(value)<=5:
                     if value=="9999":color="#ff6b7a"
-                    value=self.table_caption(int(value))
-                    if tag=="vfd_table_id" and str(self.active_vfd(d))!=str(d[tag]):
+                    value=self.catalog.table_caption(int(value))
+                    if tag=="vfd_table_id" and str(self.catalog.active_vfd(d))!=str(d[tag]):
                         value+="（未生效）"
                         color="#ffc562"
                 self.update_label(widget,value,color)
         else:
             dev=d.get("attached",{}).get(self.selected_dev,{})
             self.device_button.configure(text="返回网关详情",state="normal")
-            self.update_label(self.title,"挂载设备 · " + self.device_name(d, number))
+            self.update_label(self.title,"挂载设备 · " + self.catalog.device_name(d, number))
             address=d.get("up_slave_addr") or "—"
-            self.update_label(self.meta,f"{d['sn']}  ·  上位机地址 {address}  ·  点位数量 {len(self.point_rows(d, number))}")
+            self.update_label(self.meta,f"{d['sn']}  ·  上位机地址 {address}  ·  点位数量 {len(self.catalog.point_rows(d, number))}")
             if not self.points_area.winfo_manager() or self.point_layout is None:
                 self.info.pack_forget()
                 self.gateway_editor.pack_forget()
@@ -943,8 +504,8 @@ class App:
         if self.selected_dev is None:self.render_points({},None,d["sn"])
 
     def render_points(self,points,dev_id,sn):
-        table_id=self.device_table(self.devices[self.selected]) if dev_id else None
-        order=self.point_rows(self.devices[self.selected],table_id)
+        table_id=self.catalog.device_table(self.devices[self.selected]) if dev_id else None
+        order=self.catalog.point_rows(self.devices[self.selected],table_id)
         layout=(sn,dev_id,table_id,tuple(order))
         if self.point_layout==layout:
             self.update_points(points)
@@ -954,7 +515,7 @@ class App:
         for w in self.points_frame.winfo_children():w.destroy()
         self.points_canvas.yview_moveto(0)
         if dev_id is None:return
-        fallback = table_id is not None and table_id not in self.point_tables
+        fallback = table_id is not None and table_id not in self.catalog.tables
         self.points_title.configure(
             text=f"点表 {table_id} 未安装 · 通用只读模式" if fallback else
                  "设备点位仪表盘 · 当前变频器不支持频率给定" if table_id==1 and
@@ -964,11 +525,11 @@ class App:
         if fallback and not order:
             tk.Label(self.points_frame, text="等待设备上报，也可以点击下方“读取设备全量”。",
                      fg="#89a0b8", bg="#07111f").pack(anchor="w", pady=8)
-        units={p["tag"]:p["unit"] for p in self.table_metadata.get(table_id,{}).get("points",[])
+        units={p["tag"]:p["unit"] for p in self.catalog.metadata.get(table_id,{}).get("points",[])
                if isinstance(p.get("unit"),str) and p["unit"]}
         has_writes=any(rw in ("rw","w") for _,rw,_ in order)
         for tag,rw,label in order:
-            unpolled=rw=="w" and tag in self.table_metadata[table_id].get("unpolled",[])
+            unpolled=rw=="w" and tag in self.catalog.metadata[table_id].get("unpolled",[])
             card=tk.Frame(self.points_frame,bg="#10243a",highlightbackground="#1d3853",highlightthickness=1);card.pack(fill="x",pady=4)
             card.columnconfigure(0,weight=1)
             tk.Label(card,text=tag if fallback else f"{label}（{tag}）",fg="#e7f0fb",bg="#10243a",font=("Segoe UI",10,"bold"),anchor="w").grid(row=0,column=0,sticky="ew",padx=(10,4),pady=12)
@@ -1016,26 +577,12 @@ class App:
 
     def write_point(self,sn,tag,value):
         gateway = next((d for d in self.devices if d["sn"] == sn), None)
-        number = self.device_table(gateway) if gateway else None
-        if not any(key == tag and rw in ("rw", "w")
-                   for key, rw, _ in self.point_rows(gateway,number)):
-            return messagebox.showwarning("无法写入", "当前网关离线或点表未授权写入该点位。")
-        value=self.normalize_value(value)
-        if number==11:
-            if tag=="run_mode" and value not in ("1","2"):
-                return messagebox.showwarning("参数错误","设定模式仅支持 1（制热）或 2（制冷）。")
-            if tag in ("cool_set_temp","heat_set_temp") and (
-                not re.fullmatch(r"-?[0-9]{1,4}",value) or abs(int(value))>3276):
-                return messagebox.showwarning("参数错误","请输入可换算为设备寄存器值的整数温度（℃）。")
-            if tag in ("power_on_cmd","power_off_cmd","reset_cmd") and value not in ("0","1"):
-                return messagebox.showwarning("参数错误","命令写 1 执行，写 0 无动作。")
-        if number==1:
-            if self.normalize_value(gateway.get("mqtt_do_en",""))=="0":
-                return messagebox.showwarning("无法写入","当前循环泵已关闭 MQTT 写使能。")
-            if tag=="onoff_cmd" and value not in ("0","1"):
-                return messagebox.showwarning("参数错误","启停指令仅允许 0 或 1。")
-            if tag=="freq_sp" and (not re.fullmatch("[0-9]{1,5}",value) or int(value)>65535):
-                return messagebox.showwarning("参数错误","请输入 0～65535 的寄存器整数，单位为 0.01 Hz。")
+        try:
+            value = self.catalog.validate_write(gateway, tag, value)
+        except PermissionError as exc:
+            return messagebox.showwarning("无法写入", str(exc))
+        except ValueError as exc:
+            return messagebox.showwarning("参数错误", str(exc))
         try:self.send_request(sn,"s","set",{tag:value},"device_write",tag)
         except Exception as e:messagebox.showerror("写入失败",str(e))
     def open_diagnostic(self):
@@ -1059,7 +606,7 @@ class App:
         return IotSubscription(topic,password)
 
     def iot_credentials(self):
-        return self.iot_secret or iot_password()
+        return self.iot_secret or storage.iot_password(IOT_CREDENTIAL)
 
     def open_iot(self):
         target=self.current_target()
@@ -1112,18 +659,13 @@ class App:
         return messagebox.askokcancel("操作目标与当前选择不一致",prompt,parent=parent,
                                       default="cancel",icon="warning") and self.valid_target(target)
 
-    def table_caption(self,number):
-        if number==0:return "（0）仅本机 DI/DO"
-        if number==-1:return "数据业务未启动"
-        name="未配置" if number==9999 else self.table_metadata.get(number,{}).get("name","未安装")
-        return f"（{number}）{name}"
 
     def table_picker(self,parent,current,tag):
         vfd=tag=="vfd_table_id"
         fixed=not vfd and current=="1"
-        numbers=([0]+self.vfd_numbers() if vfd else
-                 [1] if fixed else self.epm_numbers()+[9999])
-        choices={self.table_caption(n):str(n) for n in numbers}
+        numbers=([0]+self.catalog.vfd_numbers() if vfd else
+                 [1] if fixed else self.catalog.epm_numbers()+[9999])
+        choices={self.catalog.table_caption(n):str(n) for n in numbers}
         bg,fg="#071625","#e7f0fb"
         style="PointTable.TCombobox"
         self.style.configure(style,fieldbackground=bg,background=bg,foreground=fg,
@@ -1145,14 +687,11 @@ class App:
         picker.pack(fill="x",pady=4)
         return picker
 
-    @staticmethod
-    def is_ehv(d):
-        return str(d.get("point_table_id"))=="1" or d.get("model")=="SW1004V-10" or "mqtt_do_en" in d
 
     def config_value(self,tag,raw):
         text=str(raw).strip()
         if tag in ("report_real_enable","report_change_enable","write_through_en","mqtt_do_en"):
-            value=self.normalize_value(text)
+            value=normalize_value(text)
             if value not in ("0","1"):raise ValueError("请输入 0、1、true 或 false")
             return value
         if tag=="project_id":
@@ -1163,7 +702,7 @@ class App:
             if text.upper() not in ("N","E","O"):raise ValueError("校验位应为 N、E 或 O")
             return text.upper()
         if tag in ("vfd_table_id","point_table_id"):
-            allowed=[0]+self.vfd_numbers() if tag=="vfd_table_id" else self.epm_numbers()+[9999]
+            allowed=[0]+self.catalog.vfd_numbers() if tag=="vfd_table_id" else self.catalog.epm_numbers()+[9999]
             if not re.fullmatch("[0-9]{1,5}",text) or int(text) not in allowed:
                 raise ValueError("请选择该板型支持的已安装点表")
             return str(int(text))
@@ -1191,7 +730,7 @@ class App:
             raw=entry.get()
             if tag in ("point_table_id","vfd_table_id"):
                 if entry.instate(["disabled"]):continue
-                if entry.table_choices.get(raw,"")!=original and (tag=="vfd_table_id") != self.is_ehv(d):
+                if entry.table_choices.get(raw,"")!=original and (tag=="vfd_table_id") != self.catalog.is_ehv(d):
                     return messagebox.showwarning("板型已变化","请重新读取网关参数并打开配置窗口。")
                 raw=entry.table_choices.get(raw,"")
             if tag=="project_id":
@@ -1239,7 +778,7 @@ class App:
         self.config_entries={}
         self.config_original={}
         self.config_labels={}
-        ehv=self.is_ehv(d)
+        ehv=self.catalog.is_ehv(d)
         for i,(group,items) in enumerate(self.ehv_groups if ehv else self.config_groups):
             area.columnconfigure(i%2,weight=1,uniform="cards")
             area.rowconfigure(i//2,weight=1,uniform="rows")
@@ -1357,7 +896,7 @@ class App:
             self.store_profile(vals,win,index)
         bar=tk.Frame(win,bg="#07111f");bar.pack(fill="x",padx=18);tk.Button(bar,text="保存修改",command=save_edit,bg="#266fbd",fg="white",relief="flat",padx=14,pady=7).pack(side="left");tk.Button(bar,text="返回",command=win.destroy,bg="#38536b",fg="white",relief="flat",padx=14,pady=7).pack(side="left",padx=8)
     def save_ota_file(self,data,parent):
-        try:save_json(OTA_CFG,data)
+        try:storage.save_json(OTA_CFG,data)
         except (OSError,ValueError) as exc:
             messagebox.showerror("固件信息保存失败",str(exc),parent=parent)
             return False
@@ -1626,7 +1165,7 @@ class App:
                 waiting=any(r["sn"]==sn and r["kind"]=="gateway_read" for r in self.pending.values())
                 if not waiting and not (ack=="callack" and req and req["kind"]=="error_read"):
                     self.set_gateway_status(sn,"网关参数已更新 · "+time.strftime("%H:%M:%S"),"#4fe0a2")
-            old_vfd=self.active_vfd(d)
+            old_vfd=self.catalog.active_vfd(d)
             old_table=str(d.get("point_table_id", ""))
             for tag,item in body.items():
                 if tag in self.gateway_keys and isinstance(item,dict) and "v" in item:
@@ -1637,7 +1176,7 @@ class App:
                 supported=all(k in body for k in TRACE_KEYS) and d.get("modbus_trace_port") in ("u1","u2","both")
                 self.trace_notice(sn,"已读取网关抓包配置" if supported else "网关未返回有效抓包参数，请检查固件版本",not supported)
             new_table=str(d.get("point_table_id", ""))
-            if old_table and new_table and (old_table!=new_table or old_vfd!=self.active_vfd(d)):
+            if old_table and new_table and (old_table!=new_table or old_vfd!=self.catalog.active_vfd(d)):
                 for attached in d.get("attached",{}).values():attached["points"]={}
         self.event(topic,raw)
         self.refresh_live_view(sn)

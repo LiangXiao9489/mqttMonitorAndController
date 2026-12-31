@@ -1,17 +1,12 @@
 import json
-import re
 import tkinter as tk
 from collections import deque
 from tkinter import ttk
 
-from .common import LOG_LIMIT, center_dialog
+from core.mqtt_client import iot_topic
+from core.utils import LOG_LIMIT
+from .common import center_dialog
 
-
-def iot_topic(device):
-    project=device.get("project_id")
-    if (device.get("online") and isinstance(project,str) and project!="needSetProjectId"
-            and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}",project)):
-        return "/d/"+project
 
 class IotWindow(tk.Toplevel):
     def __init__(self,app,device,password):
