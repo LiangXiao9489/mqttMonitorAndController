@@ -1,6 +1,7 @@
 """Offline Tk regression. Never open a broker connection or save user files."""
 import csv
 import os
+import sys
 import tempfile
 import runpy
 import tkinter as tk
@@ -15,8 +16,14 @@ class RequestTests(unittest.TestCase):
         from email.message import Message
         a = self.a
         a.open_ota()
-        g = a.message.__globals__
-        win = g["FirmwareImport"](a)
+        from ui.firmware_import import FirmwareImport
+        win = FirmwareImport(a)
+        download = patch("ui.firmware_import.urlopen")
+        urlopen = download.start()
+        self.addCleanup(download.stop)
+        dialogs = patch("ui.firmware_import.messagebox", self.box)
+        dialogs.start()
+        self.addCleanup(dialogs.stop)
         win.url.set("https://example.invalid/温度_v2.bin?sig=a%2Fb")
 
         def parse(body, length):
@@ -26,7 +33,7 @@ class RequestTests(unittest.TestCase):
             response.headers = Message()
             if length is not None:
                 response.headers["Content-Length"] = str(length)
-            g["urlopen"] = Mock(return_value=response)
+            urlopen.return_value = response
             win.parse.invoke()
             self.assertTrue(win.busy)
             self.assertFalse(win.details.winfo_manager())
@@ -57,14 +64,16 @@ class RequestTests(unittest.TestCase):
         win.save.invoke()
         saved = a.save_ota_file.call_args.args[0]["profiles"][-1]
         self.assertEqual(saved, dict(version="v3",size="9",crc="CBF43926",url="https://example.invalid/v3.bin?sig=a%2Fb"))
-        cancelled = g["FirmwareImport"](a)
+        cancelled = FirmwareImport(a)
         cancelled.destroy()
         cancelled.finish(saved, None)
         self.assertIsNone(cancelled.result)
 
     def setUp(self):
         script = Path(__file__).resolve().parents[1] / os.getenv("TEST_SCRIPT", "special_mqttx.pyw")
-        m = runpy.run_path(str(script))
+        # 直接执行本测试时，run_path 不会像双击入口那样将程序目录加入搜索路径。
+        with patch.object(sys, "path", [str(script.parent), *sys.path]):
+            m = runpy.run_path(str(script))
         app = m["App"]
         m["MQTT"].start = Mock()
         app.load = lambda _: [dict(sn=str(i), name=str(i), online=False) for i in range(30)]

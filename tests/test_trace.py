@@ -127,7 +127,7 @@ class TraceTests(unittest.TestCase):
         self.assertNotIn("超时",win.log.get("1.0","end"))
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/"capture.csv"
-            with patch.object(self.m["filedialog"],"asksaveasfilename",return_value=str(path)):
+            with patch("ui.trace_window.filedialog.asksaveasfilename",return_value=str(path)):
                 win.export(True)
                 with path.open(encoding="utf-8-sig") as file:
                     rows=list(csv.DictReader(file))

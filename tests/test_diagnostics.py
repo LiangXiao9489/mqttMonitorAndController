@@ -162,6 +162,41 @@ class DiagnosticTests(unittest.TestCase):
         self.assertFalse(a.pending)
         self.assertFalse(a.iot_windows)
 
+    def test_windows_share_gateway_without_sharing_subscriptions(self):
+        a=self.a
+        a.iot_secret="test"
+        a.devices[0].update(online=True,project_id="plant-1")
+        a.open_iot()
+        a.open_trace()
+        self.start()
+        self.answer("d2",project_id={"v":"plant-1"},point_table_id={"v":6})
+        stream=a.iot_windows["A"]
+        trace=a.trace_windows["A"]
+        subscriber=stream.link
+        probe=self.win.iot
+        self.assertIsNot(probe,subscriber)
+        self.assertEqual(probe.topic,subscriber.topic)
+        self.trace(1,"ok")
+        self.assertEqual((self.win.trace.total,trace.history.total),(1,1))
+        a.open_ota()
+        from ui.firmware_import import FirmwareImport
+        dialog=FirmwareImport(a)
+        dialog.destroy()
+        self.assertTrue(dialog.cancelled.is_set())
+        a.firmware_manager.destroy()
+        a.back_to_project()
+        self.assertEqual(list(a.overview.visible_rows),["A","B"])
+        timers={stream.timer,trace.timer,self.win.timer}
+        timers.update(req["timer"] for req in a.pending.values())
+        self.win.destroy()
+        self.assertTrue(probe.stop)
+        self.assertFalse(subscriber.stop)
+        self.assertEqual([req["kind"] for req in a.pending.values()],["trace_read"])
+        a.forget_gateway("A")
+        self.assertTrue(subscriber.stop)
+        self.assertFalse(a.pending or a.diagnostics or a.iot_windows or a.trace_windows)
+        self.assertTrue(timers.isdisjoint(a.root.tk.call("after","info")))
+
     def test_connection_errors(self):
         self.a.mqtt.business["A"].sock=None
         self.start()
