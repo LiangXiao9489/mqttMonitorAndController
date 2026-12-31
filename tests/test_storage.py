@@ -14,8 +14,10 @@ class Storage(unittest.TestCase):
         self.cfg=self.path/"devices.json"
         self.ota=self.path/"ota_profile.json"
         app=runpy.run_path(str(Path(__file__).resolve().parents[1]/"special_mqttx.pyw"))["App"]
-        app.save.__globals__.update(CFG=str(self.cfg),OTA_CFG=str(self.ota),messagebox=Mock())
         self.a=app.__new__(app)
+        self.a.devices_file=str(self.cfg)
+        self.a.ota_file=str(self.ota)
+        self.a.dialogs=Mock()
 
     def test_project_storage(self):
         self.cfg.write_text('[{"name":"old","sn":"A"}]',encoding="utf8")

@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def startup_probe(folder):
     import runpy
-    from core import mqtt_client, point_table, storage
+    from core import mqtt_client, point_table, request_manager, storage
 
     assert "tkinter" not in sys.modules and "ui" not in sys.modules
     assert point_table.PointCatalog(folder / "point_tables").tables
@@ -27,6 +27,7 @@ def startup_probe(folder):
     from ui.iot_window import IotWindow
     from ui.project_overview import ProjectOverview
     from ui.trace_window import TraceWindow
+    from ui import main_window, ota_window, project_manager
 
     assert tk._default_root is None
     with patch("threading.Thread.start"), patch.object(tk.Tk, "mainloop") as loop, \
@@ -37,15 +38,19 @@ def startup_probe(folder):
         root.withdraw()
         try:
             loop.assert_called_once_with()
-            assert state["MQTTGroup"] is mqtt_client.MQTTGroup
-            assert state["PointCatalog"] is point_table.PointCatalog
-            assert state["storage"] is storage
-            for view in (DiagnosticWindow, FirmwareImport, IotWindow, ProjectOverview, TraceWindow):
-                assert state[view.__name__] is view
-            assert Path(state["BASE"]) == folder
-            assert Path(state["CFG"]) == folder / "devices.json"
-            assert Path(state["OTA_CFG"]) == folder / "ota_profile.json"
-            assert Path(state["IOT_CREDENTIAL"]) == folder / "extra" / "iot-broker.dpapi"
+            app = state["app"]
+            assert isinstance(app, main_window.MainWindow)
+            assert isinstance(app.mqtt, mqtt_client.MQTTGroup)
+            assert isinstance(app.catalog, point_table.PointCatalog) and app.catalog.tables
+            assert isinstance(app.requests, request_manager.RequestManager)
+            assert project_manager.storage is ota_window.storage is main_window.storage is storage
+            assert ota_window.FirmwareImport is FirmwareImport
+            for view in (DiagnosticWindow, IotWindow, ProjectOverview, TraceWindow):
+                assert getattr(main_window, view.__name__) is view
+            assert Path(app.base_dir) == folder
+            assert Path(app.devices_file) == folder / "devices.json"
+            assert Path(app.ota_file) == folder / "ota_profile.json"
+            assert Path(app.iot_credential) == folder / "extra" / "iot-broker.dpapi"
             assert not (folder / "devices.json").exists()
             assert not (folder / "ota_profile.json").exists()
         finally:

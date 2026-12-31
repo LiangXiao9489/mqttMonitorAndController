@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from core import mqtt_client
+from ui.trace_window import TRACE_KEYS, TraceHistory
 
 SCRIPT=Path(__file__).resolve().parents[1]/"special_mqttx.pyw"
 
@@ -24,7 +25,7 @@ class TraceTests(unittest.TestCase):
         self.m=runpy.run_path(str(SCRIPT))
 
     def test_partial_duplicate_invalid(self):
-        history=self.m["TraceHistory"]()
+        history=TraceHistory()
         history.receive(packet(1,2,2))
         history.receive(packet(1,2,2))
         self.assertEqual(history.total,0)
@@ -97,7 +98,7 @@ class TraceTests(unittest.TestCase):
         a.show_gateway(a.devices[0]);a.open_trace()
         win=a.trace_windows["A"];win.withdraw()
         mid=int(next(iter(a.pending)))
-        fields={k:{"v":v} for k,v in zip(self.m["TRACE_KEYS"],("0","u2","15"))}
+        fields={k:{"v":v} for k,v in zip(TRACE_KEYS,("0","u2","15"))}
         a.message("/d2/A",dict(t="callack",d={"A":dict(fields,mid=mid)}),"")
         win.after_cancel(win.timer);win.refresh()
         self.assertEqual(win.minutes.get(),"15")

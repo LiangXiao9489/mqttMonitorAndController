@@ -19,7 +19,7 @@ class DiagnosticTests(unittest.TestCase):
         app.save=Mock()
         self.box=Mock()
         self.password=Mock(return_value=None)
-        app.message.__globals__["messagebox"]=self.box
+        app.dialogs=self.box
         credentials=patch("core.storage.iot_password",self.password)
         credentials.start()
         self.addCleanup(credentials.stop)

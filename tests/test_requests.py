@@ -83,7 +83,7 @@ class RequestTests(unittest.TestCase):
         app.save = Mock()
         app.save_ota_file = Mock(return_value=True)
         self.box = Mock()
-        app.message.__globals__["messagebox"] = self.box
+        app.dialogs = self.box
         root = tk.Tk()
         root.withdraw()
         self.addCleanup(root.destroy)
@@ -862,6 +862,44 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(a.config_value("u2_parity","e"),"E")
         for tag,value in [("up_slave_addr","248"),("u1_stopbits","3"),("meter_index",""),("change_check_sec","true")]:
             with self.assertRaises(ValueError):a.config_value(tag,value)
+
+    def test_config_stays_bound_when_switching_gateways(self):
+        a = self.a
+        a.open_gateway_config()
+        entry = a.config_entries["meter_index"]
+        entry.insert(0, "2")
+        a.show_gateway(a.devices[1])
+        self.box.askokcancel.return_value = False
+        a.write_gateway()
+        a.mqtt.publish.assert_not_called()
+        self.assertEqual(entry.get(), "2")
+        self.assertEqual(self.box.askokcancel.call_args.kwargs["default"], "cancel")
+        self.box.askokcancel.return_value = True
+        a.write_gateway()
+        a.mqtt.publish.assert_called_once()
+        sn, prefix, payload = a.mqtt.publish.call_args.args
+        self.assertEqual((sn, prefix), ("0", "s2"))
+        self.assertEqual(payload["d"]["0"]["meter_index"], "2")
+        self.reply(payload["d"]["0"]["mid"], "setack", r={"success": "all"})
+        self.assertEqual(a.selected_sn, "1")
+        self.assertIn("已确认", a.gateway_messages["0"][0])
+        self.assertNotIn("已确认", a.gateway_status["text"])
+
+    def test_config_target_replaced_during_confirmation(self):
+        a = self.a
+        a.open_gateway_config()
+        a.config_entries["meter_index"].insert(0, "2")
+        a.show_gateway(a.devices[1])
+
+        def replace_gateway(*args, **kwargs):
+            a.devices[0] = dict(a.devices[0])
+            return True
+
+        self.box.askokcancel.side_effect = replace_gateway
+        a.write_gateway()
+        a.mqtt.publish.assert_not_called()
+        self.box.showwarning.assert_called_once()
+        self.assertFalse(a.pending)
 
     def test_write(self):
         a=self.a
